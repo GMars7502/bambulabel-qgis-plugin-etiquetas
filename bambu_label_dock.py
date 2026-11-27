@@ -10,7 +10,7 @@ Versión 1.2:
 """
 import os
 import datetime
-from qgis.PyQt.QtCore import Qt, QDate
+from qgis.PyQt.QtCore import Qt, QDate, QSize, QTimer
 from qgis.PyQt.QtWidgets import (
     QDockWidget,
     QWidget,
@@ -231,6 +231,9 @@ class BambuLabelDockWidget(QDockWidget):
         self.eraser_tool = None
 
         self.custom_attr_inputs = {}
+        self._is_panel_collapsed = False
+        self._saved_expanded_width = 350
+        self._saved_expanded_height = 600
 
         self.init_ui()
         self.refresh_layers_list()
@@ -260,14 +263,38 @@ class BambuLabelDockWidget(QDockWidget):
     def init_ui(self):
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(8)
+
+        # Barra superior rápida con botón de pliegue hacia barra de símbolos
+        h_top_bar = QHBoxLayout()
+        h_top_bar.setContentsMargins(0, 0, 0, 2)
+        lbl_brand = QLabel("🌿 <b>Secciones</b>")
+        lbl_brand.setStyleSheet("color: #1b5e20; font-size: 11px;")
+        h_top_bar.addWidget(lbl_brand)
+        h_top_bar.addStretch(1)
+
+        self.btn_collapse_panel = QToolButton()
+        self.btn_collapse_panel.setIcon(get_icon("collapse_panel"))
+        self.btn_collapse_panel.setIconSize(QSize(18, 18))
+        self.btn_collapse_panel.setText(" Plegar panel")
+        self.btn_collapse_panel.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_collapse_panel.setToolTip("Plegar el panel mostrando solo los símbolos de las secciones para despejar el mapa")
+        self.btn_collapse_panel.setStyleSheet(
+            "QToolButton { background-color: #e8f5e9; color: #1b5e20; font-weight: bold; "
+            "border: 1px solid #a5d6a7; border-radius: 4px; padding: 2px 8px; }"
+            "QToolButton:hover { background-color: #c8e6c9; }"
+        )
+        self.btn_collapse_panel.clicked.connect(self.collapse_to_icon_bar)
+        h_top_bar.addWidget(self.btn_collapse_panel)
+        layout.addLayout(h_top_bar)
 
         # ==========================================
         # 1. GESTIÓN DE CAPA DE ETIQUETAS
         # ==========================================
         grp_layer = QgsCollapsibleGroupBox("1. Capa de Etiquetas (Vectorial)")
         grp_layer.setCollapsed(True)
+        self.grp_layer = grp_layer
         l_lay = QVBoxLayout(grp_layer)
 
         h_combo = QHBoxLayout()
@@ -276,7 +303,7 @@ class BambuLabelDockWidget(QDockWidget):
         h_combo.addWidget(self.combo_layers, 1)
 
         btn_refresh = QToolButton()
-        btn_refresh.setText("🔄")
+        btn_refresh.setIcon(get_icon("refresh"))
         btn_refresh.setToolTip("Refrescar capas disponibles")
         btn_refresh.clicked.connect(self.refresh_layers_list)
         h_combo.addWidget(btn_refresh)
@@ -306,6 +333,7 @@ class BambuLabelDockWidget(QDockWidget):
         # ==========================================
         grp_tools = QgsCollapsibleGroupBox("2. Herramientas de Dibujo")
         grp_tools.setCollapsed(False)
+        self.grp_tools = grp_tools
         l_tools = QVBoxLayout(grp_tools)
 
         # Primary drawing modes
@@ -448,6 +476,7 @@ class BambuLabelDockWidget(QDockWidget):
         # ==========================================
         grp_hist = QgsCollapsibleGroupBox("4. Historial y Guardado")
         grp_hist.setCollapsed(True)
+        self.grp_hist = grp_hist
         l_hist = QVBoxLayout(grp_hist)
 
         h_undo = QHBoxLayout()
@@ -481,7 +510,30 @@ class BambuLabelDockWidget(QDockWidget):
         # ==========================================
         grp_table = QgsCollapsibleGroupBox("5. Etiquetas Creadas (Doble clic para Zoom)")
         grp_table.setCollapsed(False)
+        self.grp_table = grp_table
         l_table = QVBoxLayout(grp_table)
+
+        h_table_top = QHBoxLayout()
+        h_table_top.setContentsMargins(0, 0, 0, 2)
+        lbl_tbl_hint = QLabel("Registros de la capa:")
+        lbl_tbl_hint.setStyleSheet("color: #555; font-size: 11px;")
+        h_table_top.addWidget(lbl_tbl_hint)
+        h_table_top.addStretch(1)
+
+        self.btn_refresh_table = QToolButton()
+        self.btn_refresh_table.setIcon(get_icon("refresh"))
+        self.btn_refresh_table.setIconSize(QSize(15, 15))
+        self.btn_refresh_table.setText(" Actualizar")
+        self.btn_refresh_table.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_refresh_table.setToolTip("Actualizar tabla y recalcular totales si se modificaron datos o geometrías")
+        self.btn_refresh_table.setStyleSheet(
+            "QToolButton { background-color: #f1f8e9; color: #2e7d32; font-weight: bold; "
+            "border: 1px solid #c5e1a5; border-radius: 3px; padding: 2px 6px; }"
+            "QToolButton:hover { background-color: #dcedc8; }"
+        )
+        self.btn_refresh_table.clicked.connect(self.refresh_features_table_manual)
+        h_table_top.addWidget(self.btn_refresh_table)
+        l_table.addLayout(h_table_top)
 
         self.table_features = QTableWidget(0, 3)
         self.table_features.setHorizontalHeaderLabels(["ID", "Imagen", "Superficie"])
@@ -513,6 +565,7 @@ class BambuLabelDockWidget(QDockWidget):
         # ==========================================
         grp_export = QgsCollapsibleGroupBox("6. Exportar Etiquetas")
         grp_export.setCollapsed(True)
+        self.grp_export = grp_export
         l_exp = QHBoxLayout(grp_export)
 
         btn_exp_shp = QPushButton("Exportar SHP")
@@ -529,11 +582,110 @@ class BambuLabelDockWidget(QDockWidget):
 
         layout.addStretch(1)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setWidget(container)
-        self.setWidget(scroll)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.NoFrame)
+        self.scroll_area.setWidget(container)
+
+        # ==========================================
+        # BARRA LATERAL COMPACTA DE SÍMBOLOS (MODO PLEGADO)
+        # ==========================================
+        self.compact_bar = QWidget()
+        self.compact_bar.setVisible(False)
+        l_compact = QVBoxLayout(self.compact_bar)
+        l_compact.setContentsMargins(4, 6, 4, 6)
+        l_compact.setSpacing(6)
+
+        self.btn_expand_panel = QToolButton()
+        self.btn_expand_panel.setIcon(get_icon("expand_panel"))
+        self.btn_expand_panel.setIconSize(QSize(24, 24))
+        self.btn_expand_panel.setFixedSize(40, 36)
+        self.btn_expand_panel.setToolTip("Desplegar panel completo BambuLabel")
+        self.btn_expand_panel.setStyleSheet(
+            "QToolButton { background-color: #c8e6c9; border: 1px solid #81c784; border-radius: 5px; }"
+            "QToolButton:hover { background-color: #a5d6a7; }"
+        )
+        self.btn_expand_panel.clicked.connect(lambda: self.expand_from_icon_bar(None))
+        l_compact.addWidget(self.btn_expand_panel, 0, Qt.AlignHCenter)
+
+        sep_line = QFrame()
+        sep_line.setFrameShape(QFrame.HLine)
+        sep_line.setFrameShadow(QFrame.Sunken)
+        l_compact.addWidget(sep_line)
+
+        section_specs = [
+            ("new_layer", "1. Capa de Etiquetas (Vectorial) — Clic para desplegar", self.grp_layer),
+            ("polygon", "2. Herramientas de Dibujo — Clic para desplegar", self.grp_tools),
+            ("attributes", "3. Atributos de la Capa Activa — Clic para desplegar", self.grp_attr),
+            ("history_save", "4. Historial y Guardado — Clic para desplegar", self.grp_hist),
+            ("table", "5. Etiquetas Creadas (Tabla) — Clic para desplegar", self.grp_table),
+            ("export", "6. Exportar Etiquetas — Clic para desplegar", self.grp_export),
+        ]
+
+        for icon_name, tip_text, target_grp in section_specs:
+            btn_sec = QToolButton()
+            btn_sec.setIcon(get_icon(icon_name))
+            btn_sec.setIconSize(QSize(22, 22))
+            btn_sec.setFixedSize(40, 36)
+            btn_sec.setToolTip(tip_text)
+            btn_sec.setStyleSheet(
+                "QToolButton { background-color: #fafafa; border: 1px solid #dcdcdc; border-radius: 5px; }"
+                "QToolButton:hover { background-color: #e8f5e9; border-color: #81c784; }"
+            )
+            btn_sec.clicked.connect(lambda ch=False, g=target_grp: self.expand_from_icon_bar(g))
+            l_compact.addWidget(btn_sec, 0, Qt.AlignHCenter)
+
+        l_compact.addStretch(1)
+
+        root_widget = QWidget()
+        root_layout = QHBoxLayout(root_widget)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        root_layout.addWidget(self.scroll_area)
+        root_layout.addWidget(self.compact_bar)
+        self.setWidget(root_widget)
+
+    def collapse_to_icon_bar(self):
+        """Pliega el panel dejando únicamente la barra vertical de símbolos."""
+        if not self._is_panel_collapsed:
+            self._saved_expanded_width = max(self.width(), 320)
+            self._saved_expanded_height = max(self.height(), 450)
+            self._is_panel_collapsed = True
+
+        self.scroll_area.setVisible(False)
+        self.compact_bar.setVisible(True)
+        self.setWindowTitle("")
+        self.setMinimumWidth(48)
+        self.setMaximumWidth(56)
+
+        if self.isFloating():
+            self.resize(54, self.height())
+        else:
+            mw = self.iface.mainWindow()
+            if mw and hasattr(mw, "resizeDocks"):
+                mw.resizeDocks([self], [54], Qt.Horizontal)
+
+    def expand_from_icon_bar(self, target_section=None):
+        """Despliega nuevamente el panel completo y opcionalmente abre la sección elegida."""
+        self._is_panel_collapsed = False
+        self.setWindowTitle("BambuLabel Studio — Etiquetado Rápido")
+        self.setMinimumWidth(260)
+        self.setMaximumWidth(16777215)
+
+        self.compact_bar.setVisible(False)
+        self.scroll_area.setVisible(True)
+
+        restore_w = max(self._saved_expanded_width, 320)
+        if self.isFloating():
+            self.resize(restore_w, max(self._saved_expanded_height, self.height()))
+        else:
+            mw = self.iface.mainWindow()
+            if mw and hasattr(mw, "resizeDocks"):
+                mw.resizeDocks([self], [restore_w], Qt.Horizontal)
+
+        if target_section is not None:
+            target_section.setCollapsed(False)
+            QTimer.singleShot(40, lambda: self.scroll_area.ensureWidgetVisible(target_section))
 
     # ==========================================
     # LÓGICA DE HERRAMIENTAS
@@ -712,6 +864,10 @@ class BambuLabelDockWidget(QDockWidget):
             self.chk_editing.blockSignals(True)
             self.chk_editing.setChecked(layer.isEditable())
             self.chk_editing.blockSignals(False)
+            try:
+                layer.editingStopped.connect(self.update_features_table, Qt.UniqueConnection)
+            except Exception:
+                pass
             self.rebuild_dynamic_attribute_inputs(layer)
             self.update_features_table()
 
@@ -983,6 +1139,18 @@ class BambuLabelDockWidget(QDockWidget):
     # ==========================================
     # TABLA RESUMEN EN EL PANEL (DINÁMICA)
     # ==========================================
+    def refresh_features_table_manual(self):
+        """Actualiza manualmente la tabla de etiquetas y el estado de edición."""
+        layer = self.get_active_layer()
+        if layer:
+            self.chk_editing.blockSignals(True)
+            self.chk_editing.setChecked(layer.isEditable())
+            self.chk_editing.blockSignals(False)
+        self.update_features_table()
+        mw = self.iface.mainWindow()
+        if mw and mw.statusBar():
+            mw.statusBar().showMessage("BambuLabel: Tabla de etiquetas actualizada.", 2500)
+
     def update_features_table(self):
         layer = self.get_active_layer()
         if not layer:
@@ -1091,6 +1259,9 @@ class BambuLabelDockWidget(QDockWidget):
             return
 
         default_dir = r"D:\TRABAJO_BAMBU\BAMBUTECH_INFORME_1\06_ETIQUETAS"
+        if not os.path.exists(default_dir):
+            default_dir = QgsProject.instance().homePath() or os.path.expanduser("~")
+
         if fmt == "shp":
             filter_str = "ESRI Shapefile (*.shp)"
             ext = ".shp"
@@ -1105,12 +1276,24 @@ class BambuLabelDockWidget(QDockWidget):
         if not path:
             return
 
+        if not path.lower().endswith(ext):
+            path += ext
+
         options = QgsVectorFileWriter.SaveVectorOptions()
         options.driverName = driver
         options.fileEncoding = "UTF-8"
-        options.ct = None
+        options.actionOnExistingFile = QgsVectorFileWriter.CreateOrOverwriteFile
 
-        err, msg = QgsVectorFileWriter.writeAsVectorFormatV2(layer, path, QgsProject.instance().transformContext(), options)
+        transform_context = QgsProject.instance().transformContext()
+        if hasattr(QgsVectorFileWriter, "writeAsVectorFormatV3"):
+            res = QgsVectorFileWriter.writeAsVectorFormatV3(layer, path, transform_context, options)
+            err = res[0]
+            msg = res[1] if len(res) > 1 else ""
+        else:
+            res = QgsVectorFileWriter.writeAsVectorFormatV2(layer, path, transform_context, options)
+            err = res[0]
+            msg = res[1] if len(res) > 1 else ""
+
         if err == QgsVectorFileWriter.NoError:
             QMessageBox.information(self, "Exportación Exitosa", f"Capa exportada correctamente a:\n{path}")
         else:

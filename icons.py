@@ -141,6 +141,64 @@ def create_icon_pixmap(name, size=32):
         poly_leaf2 = QPolygonF([QPointF(10, 20), QPointF(2, 16), QPointF(6, 23)])
         p.drawPolygon(poly_leaf2)
 
+    elif name == "refresh":
+        # Circular refresh / sync arrows
+        pen = QPen(QColor(46, 125, 50), 2.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawArc(6, 6, 20, 20, 35 * 16, 135 * 16)
+        p.drawArc(6, 6, 20, 20, 215 * 16, 135 * 16)
+        # Top-right arrowhead
+        p.drawLine(24, 11, 25, 5)
+        p.drawLine(24, 11, 18, 11)
+        # Bottom-left arrowhead
+        p.drawLine(8, 21, 7, 27)
+        p.drawLine(8, 21, 14, 21)
+
+    elif name == "collapse_panel":
+        # Fold dock to right compact icon rail
+        p.setPen(QPen(QColor(55, 71, 79), 1.8))
+        p.setBrush(QBrush(QColor(236, 239, 241)))
+        p.drawRoundedRect(3, 4, 26, 24, 3, 3)
+        p.setBrush(QBrush(QColor(165, 214, 167)))
+        p.drawRect(21, 4, 8, 24)
+        p.setPen(QPen(QColor(27, 94, 32), 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(7, 16, 17, 16)
+        p.drawLine(13, 11, 18, 16)
+        p.drawLine(13, 21, 18, 16)
+
+    elif name == "expand_panel":
+        # Unfold dock from compact icon rail to full panel
+        p.setPen(QPen(QColor(27, 94, 32), 1.8))
+        p.setBrush(QBrush(QColor(232, 245, 233)))
+        p.drawRoundedRect(3, 4, 26, 24, 3, 3)
+        p.setBrush(QBrush(QColor(76, 175, 80)))
+        p.drawRect(22, 4, 7, 24)
+        p.setPen(QPen(QColor(27, 94, 32), 2.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(19, 16, 8, 16)
+        p.drawLine(13, 11, 8, 16)
+        p.drawLine(13, 21, 8, 16)
+
+    elif name == "attributes":
+        # Tag / form attributes icon for Section 3
+        p.setPen(QPen(QColor(13, 71, 161), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QBrush(QColor(187, 222, 251)))
+        poly = QPolygonF([QPointF(5, 6), QPointF(17, 6), QPointF(27, 16), QPointF(16, 27), QPointF(5, 16)])
+        p.drawPolygon(poly)
+        p.setBrush(QBrush(QColor(255, 255, 255)))
+        p.drawEllipse(9, 9, 4, 4)
+        p.drawLine(12, 16, 19, 16)
+        p.drawLine(12, 20, 17, 20)
+
+    elif name == "history_save":
+        # Save diskette + history icon for Section 4
+        p.setPen(QPen(QColor(38, 50, 56), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QBrush(QColor(144, 202, 249)))
+        poly = QPolygonF([QPointF(5, 5), QPointF(22, 5), QPointF(27, 10), QPointF(27, 27), QPointF(5, 27)])
+        p.drawPolygon(poly)
+        p.setBrush(QBrush(QColor(255, 255, 255)))
+        p.drawRect(9, 5, 11, 8)
+        p.drawRect(8, 17, 16, 10)
+
     p.end()
     return pm
 

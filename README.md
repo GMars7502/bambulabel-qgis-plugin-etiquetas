@@ -1,10 +1,10 @@
-# BambuLabel Studio v1.2 — Plugin de Etiquetado y Digitalización para QGIS
+# BambuLabel Studio v1.2.1 — Plugin de Etiquetado y Digitalización para QGIS
 
 **BambuLabel Studio** es un complemento (*plugin*) especializado desarrollado en PyQGIS para optimizar y acelerar la delimitación de manchales y copas de bambú sobre ortomosaicos GeoTIFF de dron de gran escala (gigapíxeles).
 
 ---
 
-## 1. Novedades y Herramientas de la Versión 1.2
+## 1. Novedades y Herramientas de la Versión 1.2.1
 
 ### 1. Polígono Lineal Directo (Estilo Nativo QGIS)
 * **Digitalización precisa sin círculos:** Permite crear polígonos con bordes rectos directos entre vértices (clic a clic), exactamente como la herramienta nativa de polígonos de QGIS, sin buffers circulares indeseados.
@@ -41,7 +41,16 @@
 * 📏 **Pincel por Tramos Gruesos:** Trazado punto a punto aplicando un ancho de franja uniforme en metros.
 * 🧹 **Borrador Inteligente:** Permite recortar o sustraer áreas de polígonos ya creados simplemente pasando sobre ellos.
 
-### 5. Respeto Estricto de Atributos del Usuario
+### 5. Modo Plegado a Barra de Símbolos y Secciones Acordeón
+* **Plegado lateral a barra de símbolos (Despejar mapa):**
+  * En la parte superior derecha del panel dispones del botón **`Plegar panel`**. Al pulsarlo, el panel se contrae a una delgada **barra vertical de símbolos (~54 px)** para no tapar el ortomosaico mientras digitalizas.
+  * En ese modo compacto verás en la parte superior el **botón de despliegue** para restaurar el ancho original, seguido de **6 iconos** correspondientes a las 6 secciones del plugin. Si haces clic sobre cualquiera de los 6 símbolos, el panel se despliega automáticamente y abre directamente esa sección.
+* **Botón de actualización en Sección 5 (`Actualizar`):**
+  * En **5. Etiquetas Creadas** se incorporó un botón compacto **`🔄 Actualizar`** en la cabecera de la tabla para refrescar al instante los registros, atributos y el cálculo total de superficie si realizaste ediciones externas en la tabla de QGIS (`F6`) o con la herramienta de vértices.
+* **Secciones acordeón (`QgsCollapsibleGroupBox`) y *ScrollArea*:**
+  * Las secciones 1, 3, 4 y 6 inician plegadas por defecto, mientras que las secciones 2 (Herramientas de Dibujo) y 5 (Etiquetas Creadas) inician visibles, con desplazamiento vertical suave.
+
+### 6. Respeto Estricto de Atributos del Usuario
 * **Cero imposición de columnas ajenas:** El plugin respeta exactamente tus columnas: `id`, `Imagen`, `Superficie` (o las que contenga tu capa activa).
 * **Autocompletado inteligente:**
   * `id`: Incremento numérico automático correlativo.
