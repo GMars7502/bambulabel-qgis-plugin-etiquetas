@@ -199,6 +199,21 @@ def create_icon_pixmap(name, size=32):
         p.drawRect(9, 5, 11, 8)
         p.drawRect(8, 17, 16, 10)
 
+    elif name == "select":
+        # Highlighted yellow/green polygon + selection cursor arrow
+        p.setPen(QPen(QColor(245, 127, 23), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QBrush(QColor(255, 241, 118, 220)))
+        poly = QPolygonF([QPointF(4, 18), QPointF(9, 6), QPointF(24, 9), QPointF(21, 24), QPointF(9, 25)])
+        p.drawPolygon(poly)
+        # Selection pointer cursor on top-right
+        p.setPen(QPen(QColor(33, 33, 33), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QBrush(QColor(255, 255, 255)))
+        arrow = QPolygonF([
+            QPointF(16, 14), QPointF(16, 28), QPointF(20, 24),
+            QPointF(24, 29), QPointF(26, 27), QPointF(22, 22), QPointF(27, 22)
+        ])
+        p.drawPolygon(arrow)
+
     p.end()
     return pm
 

@@ -16,9 +16,10 @@ from qgis.core import (
     QgsFeature,
     QgsField,
     QgsProject,
-    QgsVectorLayer
+    QgsVectorLayer,
+    QgsRectangle
 )
-from qgis.PyQt.QtCore import Qt, pyqtSignal, QDate
+from qgis.PyQt.QtCore import Qt, pyqtSignal, QDate, QPoint
 from qgis.PyQt.QtGui import QColor, QCursor
 
 def fill_polygon_holes(geom):
@@ -719,3 +720,62 @@ class BambuEraserTool(QgsMapTool):
 
         if modified:
             self.features_modified.emit()
+
+
+# =====================================================================
+# 5. HERRAMIENTA DE SELECCIÓN EN MAPA (Sincronizada con Tabla)
+# =====================================================================
+class BambuSelectTool(QgsMapTool):
+    """Permite hacer clic sobre una etiqueta del mapa para seleccionarla y ver sus datos en la tabla."""
+    feature_selected = pyqtSignal(int)
+
+    def __init__(self, canvas, dock):
+        super().__init__(canvas)
+        self.canvas = canvas
+        self.dock = dock
+        self.setCursor(Qt.PointingHandCursor)
+
+    def canvasPressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+
+        layer = self.dock.get_active_layer()
+        if not layer or not layer.isValid():
+            self.dock.show_message("Seleccione una capa de etiquetas válida.")
+            return
+
+        layer_pt = self.toLayerCoordinates(layer, e.pos())
+        pt_offset = self.toLayerCoordinates(layer, QPoint(e.pos().x() + 5, e.pos().y() + 5))
+        dx = max(abs(pt_offset.x() - layer_pt.x()), 1e-6)
+        dy = max(abs(pt_offset.y() - layer_pt.y()), 1e-6)
+
+        search_rect = QgsRectangle(
+            layer_pt.x() - dx,
+            layer_pt.y() - dy,
+            layer_pt.x() + dx,
+            layer_pt.y() + dy
+        )
+        click_geom = QgsGeometry.fromRect(search_rect)
+        pt_geom = QgsGeometry.fromPointXY(layer_pt)
+
+        exact_hits = []
+        near_hits = []
+        for feat in layer.getFeatures(search_rect):
+            geom = feat.geometry()
+            if not geom or geom.isEmpty():
+                continue
+            if geom.contains(pt_geom):
+                exact_hits.append(feat)
+            elif geom.intersects(click_geom):
+                near_hits.append(feat)
+
+        candidates = exact_hits if exact_hits else near_hits
+        if candidates:
+            # Si hay polígonos superpuestos, priorizar el de menor área
+            best = min(candidates, key=lambda f: f.geometry().area())
+            fid = best.id()
+            layer.selectByIds([fid])
+            self.feature_selected.emit(fid)
+        else:
+            layer.removeSelection()
+            self.feature_selected.emit(-1)

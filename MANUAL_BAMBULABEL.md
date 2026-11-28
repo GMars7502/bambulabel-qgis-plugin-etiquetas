@@ -1,10 +1,10 @@
-# BambuLabel Studio v1.2.1 — Plugin de Etiquetado y Digitalización para QGIS
+# BambuLabel Studio v1.2.3 — Plugin de Etiquetado y Digitalización para QGIS
 
 **BambuLabel Studio** es un complemento (*plugin*) especializado desarrollado en PyQGIS para optimizar y acelerar la delimitación de manchales y copas de bambú sobre ortomosaicos GeoTIFF de dron de gran escala (gigapíxeles).
 
 ---
 
-## 1. Novedades y Herramientas de la Versión 1.2.1
+## 1. Novedades y Herramientas de la Versión 1.2.3
 
 ### 1. Polígono Lineal Directo (Estilo Nativo QGIS)
 * **Digitalización precisa sin círculos:** Permite crear polígonos con bordes rectos directos entre vértices (clic a clic), exactamente como la herramienta nativa de polígonos de QGIS, sin buffers circulares indeseados.
@@ -50,7 +50,13 @@
 * **Secciones acordeón (`QgsCollapsibleGroupBox`) y *ScrollArea*:**
   * Las secciones 1, 3, 4 y 6 inician plegadas por defecto, mientras que las secciones 2 (Herramientas de Dibujo) y 5 (Etiquetas Creadas) inician visibles, con desplazamiento vertical suave.
 
-### 6. Respeto Estricto de Atributos del Usuario
+### 6. Selección Bidireccional Mapa ↔ Tabla y Visor de Datos
+* **Botón `Seleccionar` / `🎯 Seleccionar en mapa`** (en la Sección 2, Sección 5 y barra superior de herramientas):
+  * Haz clic sobre cualquier etiqueta dibujada en el mapa para resaltarla de inmediato en amarillo.
+  * Automáticamente se despliega la sección **5. Etiquetas Creadas**, se resalta y enfoca su fila en la tabla y se muestran debajo todos sus datos (`id`, nombre completo de la `Imagen`, `Superficie`, etc.).
+  * También funciona de forma inversa: al hacer **un clic** en cualquier fila de la tabla, el polígono se resalta en el mapa y muestra sus datos; con **doble clic** hace zoom directo. También es compatible con la herramienta nativa de selección de QGIS.
+
+### 7. Respeto Estricto de Atributos del Usuario
 * **Cero imposición de columnas ajenas:** El plugin respeta exactamente tus columnas: `id`, `Imagen`, `Superficie` (o las que contenga tu capa activa).
 * **Autocompletado inteligente:**
   * `id`: Incremento numérico automático correlativo.

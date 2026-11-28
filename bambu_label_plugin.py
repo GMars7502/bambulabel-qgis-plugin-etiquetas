@@ -14,7 +14,8 @@ from .brush_tool import (
     BambuLinearPolygonTool,
     BambuStreamingBrushTool,
     BambuSegmentBrushTool,
-    BambuEraserTool
+    BambuEraserTool,
+    BambuSelectTool
 )
 from .bambu_label_dock import BambuLabelDockWidget
 
@@ -29,6 +30,7 @@ class BambuLabelPlugin:
         self.stream_tool = None
         self.segment_tool = None
         self.eraser_tool = None
+        self.select_tool = None
 
     def initGui(self):
         # 1. Crear el Panel Dock
@@ -40,7 +42,14 @@ class BambuLabelPlugin:
         self.stream_tool = BambuStreamingBrushTool(self.canvas, self.dock)
         self.segment_tool = BambuSegmentBrushTool(self.canvas, self.dock)
         self.eraser_tool = BambuEraserTool(self.canvas, self.dock)
-        self.dock.set_tools(self.linear_poly_tool, self.stream_tool, self.segment_tool, self.eraser_tool)
+        self.select_tool = BambuSelectTool(self.canvas, self.dock)
+        self.dock.set_tools(
+            self.linear_poly_tool,
+            self.stream_tool,
+            self.segment_tool,
+            self.eraser_tool,
+            self.select_tool
+        )
 
         # 3. Crear la Barra de Herramientas
         self.toolbar = self.iface.addToolBar("BambuLabel — Etiquetado de Bambú")
@@ -85,6 +94,13 @@ class BambuLabelPlugin:
         act_eraser.triggered.connect(self.dock.activate_eraser)
         self.toolbar.addAction(act_eraser)
         self.actions.append(act_eraser)
+
+        # Acción: Seleccionar etiqueta en el mapa
+        act_select = QAction(get_icon("select"), "Seleccionar etiqueta en el mapa", self.iface.mainWindow())
+        act_select.setCheckable(True)
+        act_select.triggered.connect(self.dock.activate_select_tool)
+        self.toolbar.addAction(act_select)
+        self.actions.append(act_select)
 
         self.toolbar.addSeparator()
 

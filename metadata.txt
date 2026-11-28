@@ -1,11 +1,11 @@
 [general]
 name=BambuLabel - Pincel y Gestión de Etiquetas
 qgisMinimumVersion=3.0
-description=Herramienta especializada para etiquetado de bambú: Polígono lineal (estilo QGIS), pincel por flujo y tramos, auto-relleno de huecos, modo panel plegable a barra de símbolos, botón de actualización de tabla y exportación a SHP/GeoJSON.
-version=1.2.2
+description=Herramienta especializada para etiquetado de bambú: Polígono lineal (estilo QGIS), pincel por flujo y tramos, auto-relleno de huecos, selección bidireccional mapa ↔ tabla, modo panel plegable a barra de símbolos, botón de actualización de tabla y exportación a SHP/GeoJSON.
+version=1.2.3
 author=BambuTech - IIAP Asistente Geoespacial
 email=asistente@bambutech.org
-about=Herramienta de alto rendimiento para anotación en ortomosaicos GeoTIFF de dron. Incluye polígono lineal estilo QGIS, pincel por flujo/tramos, auto-relleno de centros (dona/árbol), deshacer de vértices en tiempo real, modo lateral ultra-compacto de símbolos para no tapar el mapa, actualización directa de tabla y sincronización estricta con los atributos del usuario (id, Imagen, Superficie).
+about=Herramienta de alto rendimiento para anotación en ortomosaicos GeoTIFF de dron. Incluye polígono lineal estilo QGIS, pincel por flujo/tramos, auto-relleno de centros (dona/árbol), deshacer de vértices en tiempo real, puntero de selección en el mapa sincronizado con la tabla resumen y panel de detalles, modo lateral ultra-compacto de símbolos, actualización directa de tabla y sincronización estricta con los atributos del usuario (id, Imagen, Superficie).
 tracker=
 repository=
 category=Vector

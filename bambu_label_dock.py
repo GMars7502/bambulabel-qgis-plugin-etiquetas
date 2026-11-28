@@ -229,11 +229,13 @@ class BambuLabelDockWidget(QDockWidget):
         self.stream_tool = None
         self.segment_tool = None
         self.eraser_tool = None
+        self.select_tool = None
 
         self.custom_attr_inputs = {}
         self._is_panel_collapsed = False
         self._saved_expanded_width = 350
         self._saved_expanded_height = 600
+        self._syncing_selection = False
 
         self.init_ui()
         self.refresh_layers_list()
@@ -244,11 +246,12 @@ class BambuLabelDockWidget(QDockWidget):
         QgsProject.instance().layersAdded.connect(self.refresh_raster_list)
         QgsProject.instance().layersRemoved.connect(self.refresh_raster_list)
 
-    def set_tools(self, linear_poly_tool, stream_tool, segment_tool, eraser_tool):
+    def set_tools(self, linear_poly_tool, stream_tool, segment_tool, eraser_tool, select_tool=None):
         self.linear_poly_tool = linear_poly_tool
         self.stream_tool = stream_tool
         self.segment_tool = segment_tool
         self.eraser_tool = eraser_tool
+        self.select_tool = select_tool
 
         self.linear_poly_tool.feature_added.connect(self.update_features_table)
         self.linear_poly_tool.point_count_changed.connect(self.on_point_count_changed)
@@ -259,6 +262,9 @@ class BambuLabelDockWidget(QDockWidget):
         self.segment_tool.point_count_changed.connect(self.on_point_count_changed)
 
         self.eraser_tool.features_modified.connect(self.update_features_table)
+
+        if self.select_tool:
+            self.select_tool.feature_selected.connect(self.on_map_feature_selected)
 
     def init_ui(self):
         container = QWidget()
@@ -376,6 +382,15 @@ class BambuLabelDockWidget(QDockWidget):
         self.btn_eraser.setStyleSheet("QPushButton:checked { background-color: #f8bbd0; font-weight: bold; color: #880e4f; }")
         self.btn_eraser.clicked.connect(self.activate_eraser)
         h_submodes.addWidget(self.btn_eraser)
+
+        # Seleccionar etiqueta en mapa
+        self.btn_select_map = QPushButton(" Seleccionar")
+        self.btn_select_map.setIcon(get_icon("select"))
+        self.btn_select_map.setCheckable(True)
+        self.btn_select_map.setToolTip("Haz clic sobre una etiqueta en el mapa para seleccionarla y ver sus datos en la tabla.")
+        self.btn_select_map.setStyleSheet("QPushButton:checked { background-color: #fff9c4; font-weight: bold; color: #f57f17; }")
+        self.btn_select_map.clicked.connect(self.activate_select_tool)
+        h_submodes.addWidget(self.btn_select_map)
 
         self.btn_pan = QPushButton("✋ Navegar")
         self.btn_pan.clicked.connect(self.activate_pan)
@@ -539,15 +554,33 @@ class BambuLabelDockWidget(QDockWidget):
         self.table_features.setHorizontalHeaderLabels(["ID", "Imagen", "Superficie"])
         self.table_features.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table_features.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_features.cellClicked.connect(self.on_table_cell_clicked)
         self.table_features.cellDoubleClicked.connect(self.on_table_cell_double_clicked)
         l_table.addWidget(self.table_features)
+
+        self.lbl_selected_info = QLabel("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+        self.lbl_selected_info.setWordWrap(True)
+        self.lbl_selected_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_selected_info.setStyleSheet(
+            "background-color: #fffde7; border: 1px solid #ffe082; border-radius: 4px; "
+            "padding: 5px 7px; color: #333; font-size: 11px;"
+        )
+        l_table.addWidget(self.lbl_selected_info)
 
         self.lbl_summary = QLabel("Total polígonos: 0 | Superficie: 0.00 ha")
         self.lbl_summary.setStyleSheet("font-weight: bold; color: #2e7d32;")
         l_table.addWidget(self.lbl_summary)
 
         h_tab_acts = QHBoxLayout()
-        self.btn_zoom_selected = QPushButton("🔍 Zoom seleccionado")
+        self.btn_select_table_map = QPushButton("🎯 Seleccionar en mapa")
+        self.btn_select_table_map.setIcon(get_icon("select"))
+        self.btn_select_table_map.setCheckable(True)
+        self.btn_select_table_map.setToolTip("Activa el puntero para seleccionar una etiqueta directamente en el mapa")
+        self.btn_select_table_map.setStyleSheet("QPushButton:checked { background-color: #fff9c4; font-weight: bold; color: #f57f17; }")
+        self.btn_select_table_map.clicked.connect(self.activate_select_tool)
+        h_tab_acts.addWidget(self.btn_select_table_map)
+
+        self.btn_zoom_selected = QPushButton("🔍 Zoom")
         self.btn_zoom_selected.setIcon(get_icon("zoom"))
         self.btn_zoom_selected.clicked.connect(self.zoom_to_selected)
         h_tab_acts.addWidget(self.btn_zoom_selected)
@@ -702,6 +735,14 @@ class BambuLabelDockWidget(QDockWidget):
         if hasattr(curr_tool, "undo_last_point"):
             curr_tool.undo_last_point()
 
+    def _uncheck_all_tools(self):
+        self.btn_linear_poly.setChecked(False)
+        self.btn_stream.setChecked(False)
+        self.btn_segment.setChecked(False)
+        self.btn_eraser.setChecked(False)
+        self.btn_select_map.setChecked(False)
+        self.btn_select_table_map.setChecked(False)
+
     def activate_linear_poly(self):
         layer = self.get_active_layer()
         if not layer:
@@ -709,10 +750,8 @@ class BambuLabelDockWidget(QDockWidget):
             self.btn_linear_poly.setChecked(False)
             return
 
+        self._uncheck_all_tools()
         self.btn_linear_poly.setChecked(True)
-        self.btn_stream.setChecked(False)
-        self.btn_segment.setChecked(False)
-        self.btn_eraser.setChecked(False)
         if self.linear_poly_tool:
             self.canvas.setMapTool(self.linear_poly_tool)
 
@@ -723,10 +762,8 @@ class BambuLabelDockWidget(QDockWidget):
             self.btn_stream.setChecked(False)
             return
 
+        self._uncheck_all_tools()
         self.btn_stream.setChecked(True)
-        self.btn_linear_poly.setChecked(False)
-        self.btn_segment.setChecked(False)
-        self.btn_eraser.setChecked(False)
         if self.stream_tool:
             self.canvas.setMapTool(self.stream_tool)
 
@@ -737,10 +774,8 @@ class BambuLabelDockWidget(QDockWidget):
             self.btn_segment.setChecked(False)
             return
 
+        self._uncheck_all_tools()
         self.btn_segment.setChecked(True)
-        self.btn_linear_poly.setChecked(False)
-        self.btn_stream.setChecked(False)
-        self.btn_eraser.setChecked(False)
         if self.segment_tool:
             self.canvas.setMapTool(self.segment_tool)
 
@@ -751,18 +786,27 @@ class BambuLabelDockWidget(QDockWidget):
             self.btn_eraser.setChecked(False)
             return
 
+        self._uncheck_all_tools()
         self.btn_eraser.setChecked(True)
-        self.btn_linear_poly.setChecked(False)
-        self.btn_stream.setChecked(False)
-        self.btn_segment.setChecked(False)
         if self.eraser_tool:
             self.canvas.setMapTool(self.eraser_tool)
 
+    def activate_select_tool(self):
+        layer = self.get_active_layer()
+        if not layer:
+            QMessageBox.warning(self, "Atención", "Seleccione una capa de etiquetas antes de seleccionar en el mapa.")
+            self.btn_select_map.setChecked(False)
+            self.btn_select_table_map.setChecked(False)
+            return
+
+        self._uncheck_all_tools()
+        self.btn_select_map.setChecked(True)
+        self.btn_select_table_map.setChecked(True)
+        if self.select_tool:
+            self.canvas.setMapTool(self.select_tool)
+
     def activate_pan(self):
-        self.btn_linear_poly.setChecked(False)
-        self.btn_stream.setChecked(False)
-        self.btn_segment.setChecked(False)
-        self.btn_eraser.setChecked(False)
+        self._uncheck_all_tools()
         self.iface.actionPan().trigger()
 
     def is_fill_holes_enabled(self):
@@ -868,8 +912,16 @@ class BambuLabelDockWidget(QDockWidget):
                 layer.editingStopped.connect(self.update_features_table, Qt.UniqueConnection)
             except Exception:
                 pass
+            try:
+                layer.selectionChanged.connect(self.on_qgis_layer_selection_changed, Qt.UniqueConnection)
+            except Exception:
+                pass
             self.rebuild_dynamic_attribute_inputs(layer)
             self.update_features_table()
+            sel_ids = layer.selectedFeatureIds()
+            self.on_map_feature_selected(sel_ids[-1] if sel_ids else -1)
+        else:
+            self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
 
     def rebuild_dynamic_attribute_inputs(self, layer):
         for i in reversed(range(self.grid_dynamic.count())):
@@ -1203,6 +1255,111 @@ class BambuLabelDockWidget(QDockWidget):
 
         total_ha = total_area_m2 / 10000.0
         self.lbl_summary.setText(f"Total polígonos: {len(features)} | Superficie: {total_ha:.3f} ha ({total_area_m2:.1f} m²)")
+
+    def update_selected_feature_info(self, layer, fid):
+        """Muestra en el recuadro inferior todos los datos de la etiqueta seleccionada."""
+        if not layer or fid is None or fid < 0:
+            self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+            return
+
+        feat = layer.getFeature(fid)
+        if not feat or not feat.isValid():
+            self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+            return
+
+        parts = []
+        for field in layer.fields():
+            fname = field.name()
+            val = feat[fname]
+            if isinstance(val, float):
+                val_str = f"{val:,.2f}"
+            else:
+                val_str = str(val) if val is not None else ""
+            if fname.lower() in ("superficie", "area", "area_m2") and val_str:
+                val_str = f"{val_str} m²"
+            parts.append(f"<b>{fname}:</b> {val_str or '—'}")
+
+        if not parts:
+            geom = feat.geometry()
+            area_m2 = geom.area() if geom else 0.0
+            parts.append(f"<b>FID:</b> {fid}")
+            parts.append(f"<b>Área geom.:</b> {area_m2:,.2f} m²")
+
+        self.lbl_selected_info.setText("📌 <b>Etiqueta seleccionada:</b><br>" + " &nbsp;|&nbsp; ".join(parts))
+
+    def on_qgis_layer_selection_changed(self, *args):
+        """Sincroniza la tabla cuando el usuario selecciona usando BambuSelectTool o herramientas nativas de QGIS."""
+        if self._syncing_selection:
+            return
+        layer = self.get_active_layer()
+        if not layer:
+            return
+        sel_ids = layer.selectedFeatureIds()
+        self.on_map_feature_selected(sel_ids[-1] if sel_ids else -1)
+
+    def _find_table_row_by_fid(self, fid):
+        for r in range(self.table_features.rowCount()):
+            it = self.table_features.item(r, 0)
+            if it and it.data(Qt.UserRole) == fid:
+                return r
+        return -1
+
+    def on_map_feature_selected(self, fid):
+        """Resalta en la tabla la etiqueta seleccionada en el mapa y muestra sus datos."""
+        if self._syncing_selection:
+            return
+
+        self._syncing_selection = True
+        try:
+            if fid is None or fid < 0:
+                self.table_features.blockSignals(True)
+                self.table_features.clearSelection()
+                self.table_features.blockSignals(False)
+                self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+                return
+
+            layer = self.get_active_layer()
+            if not layer:
+                return
+
+            if hasattr(self, "grp_table") and self.grp_table.isCollapsed():
+                self.grp_table.setCollapsed(False)
+
+            row = self._find_table_row_by_fid(fid)
+            if row == -1:
+                self.update_features_table()
+                row = self._find_table_row_by_fid(fid)
+
+            if row != -1:
+                self.table_features.blockSignals(True)
+                self.table_features.selectRow(row)
+                self.table_features.setCurrentCell(row, 0)
+                item = self.table_features.item(row, 0)
+                if item:
+                    self.table_features.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+                self.table_features.blockSignals(False)
+
+            self.update_selected_feature_info(layer, fid)
+        finally:
+            self._syncing_selection = False
+
+    def on_table_cell_clicked(self, row, col):
+        """Un clic en la tabla selecciona el polígono en el mapa y muestra sus datos."""
+        if self._syncing_selection:
+            return
+        layer = self.get_active_layer()
+        if not layer:
+            return
+        item = self.table_features.item(row, 0)
+        if not item:
+            return
+        fid = item.data(Qt.UserRole)
+        self._syncing_selection = True
+        try:
+            layer.selectByIds([fid])
+            self.update_selected_feature_info(layer, fid)
+        finally:
+            self._syncing_selection = False
 
     def on_table_cell_double_clicked(self, row, col):
         self.zoom_to_selected()
