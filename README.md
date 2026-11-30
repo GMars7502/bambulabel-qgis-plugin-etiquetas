@@ -4,6 +4,18 @@
 
 ---
 
+## Cambios de la versión 1.3.0
+
+* El borrador y la fusión ya no cambian el campo `Imagen`.
+* Las figuras se transforman al CRS de la capa; área y radio se calculan en metros.
+* Al fusionar, la ventana muestra y guarda los datos del polígono existente, y se conservan sus huecos.
+* Se pueden seleccionar etiquetas aún sin guardar.
+* En GeoPackage, si el borrador parte una etiqueta, cada parte queda como etiqueta propia (antes se perdían partes al guardar).
+* La vista previa de los pinceles es una línea gruesa; el polígono (y el relleno de centro) se calcula al soltar.
+* Menos vértices por figura, menos refrescos de la tabla y descarga limpia del plugin.
+
+---
+
 ## 1. Novedades y Herramientas de la Versión 1.2.3
 
 ### 1. Polígono Lineal Directo (Estilo Nativo QGIS)

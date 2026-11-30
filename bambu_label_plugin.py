@@ -135,13 +135,30 @@ class BambuLabelPlugin:
             self.dock.setVisible(checked)
 
     def unload(self):
+        tools = (
+            self.linear_poly_tool, self.stream_tool, self.segment_tool,
+            self.eraser_tool, self.select_tool,
+        )
+        for tool in tools:
+            if tool:
+                self.canvas.unsetMapTool(tool)
+                tool.dispose()
+                tool.deleteLater()
+        self.linear_poly_tool = self.stream_tool = self.segment_tool = None
+        self.eraser_tool = self.select_tool = None
+
         for action in self.actions:
             self.iface.removePluginMenu("&BambuLabel", action)
-            self.iface.removeToolBarIcon(action)
+            action.deleteLater()
+        self.actions = []
 
         if self.toolbar:
-            del self.toolbar
+            self.iface.mainWindow().removeToolBar(self.toolbar)
+            self.toolbar.deleteLater()
+            self.toolbar = None
 
         if self.dock:
+            self.dock.cleanup()
             self.iface.removeDockWidget(self.dock)
             self.dock.deleteLater()
+            self.dock = None

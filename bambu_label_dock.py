@@ -51,10 +51,15 @@ from qgis.core import (
     QgsSingleSymbolRenderer,
     QgsCoordinateReferenceSystem,
     QgsVectorFileWriter,
-    QgsWkbTypes
+    QgsWkbTypes,
+    QgsFeatureRequest,
+    QgsUnitTypes,
+    NULL,
+    QgsVectorLayerUtils
 )
 from qgis.PyQt.QtCore import QVariant
 
+from .geo import area_m2 as layer_area_m2, to_metric
 from .icons import get_icon
 
 
@@ -85,8 +90,9 @@ class BambuConfirmLabelDialog(QDialog):
         l_sum.setContentsMargins(10, 10, 10, 10)
         l_sum.setSpacing(8)
 
-        area_m2 = round(geom.area(), 2)
-        perimeter_m = round(geom.length(), 2)
+        metric_geom = to_metric(layer, geom)
+        area_m2 = round(metric_geom.area(), 2)
+        perimeter_m = round(metric_geom.length(), 2)
 
         lbl_sup_title = QLabel("Superficie Calculada:")
         lbl_sup_title.setStyleSheet("font-weight: bold; color: #1b5e20;")
@@ -102,7 +108,7 @@ class BambuConfirmLabelDialog(QDialog):
         l_sum.addWidget(lbl_per_val, 1, 1)
 
         if is_merge:
-            lbl_merge = QLabel("⚠️ <i>Aviso: Se fusionará con un polígono adyacente existente.</i>")
+            lbl_merge = QLabel("⚠️ <i>Se fusionará con un polígono existente. Se muestran sus datos.</i>")
             lbl_merge.setStyleSheet("color: #e65100; font-weight: bold;")
             l_sum.addWidget(lbl_merge, 2, 0, 1, 2)
 
@@ -120,6 +126,8 @@ class BambuConfirmLabelDialog(QDialog):
         for field in layer.fields():
             fname = field.name()
             fn_l = fname.lower()
+            if fn_l == "fid":
+                continue
             default_val = default_attrs.get(fname, "")
 
             lbl_f = QLabel(f"<b>{fname}:</b>")
@@ -236,15 +244,45 @@ class BambuLabelDockWidget(QDockWidget):
         self._saved_expanded_width = 350
         self._saved_expanded_height = 600
         self._syncing_selection = False
+        self._connected_layers = {}
+        self._attr_layer_id = None
+
+        # Agrupa varias peticiones de refresco seguidas en una sola.
+        self._table_timer = QTimer(self)
+        self._table_timer.setSingleShot(True)
+        self._table_timer.setInterval(0)
+        self._table_timer.timeout.connect(self.update_features_table)
 
         self.init_ui()
         self.refresh_layers_list()
         self.refresh_raster_list()
 
-        QgsProject.instance().layersAdded.connect(self.refresh_layers_list)
-        QgsProject.instance().layersRemoved.connect(self.refresh_layers_list)
-        QgsProject.instance().layersAdded.connect(self.refresh_raster_list)
-        QgsProject.instance().layersRemoved.connect(self.refresh_raster_list)
+        self._project_connections = [
+            (QgsProject.instance().layersAdded, self.refresh_layers_list),
+            (QgsProject.instance().layersRemoved, self.refresh_layers_list),
+            (QgsProject.instance().layersAdded, self.refresh_raster_list),
+            (QgsProject.instance().layersRemoved, self.refresh_raster_list),
+        ]
+        for signal, slot in self._project_connections:
+            signal.connect(slot)
+
+    def cleanup(self):
+        """Desconecta las señales externas antes de destruir el panel."""
+        self._table_timer.stop()
+        connections = list(self._project_connections)
+        for layer in self._connected_layers.values():
+            connections.append((layer.editingStopped, self.schedule_table_refresh))
+            connections.append((layer.selectionChanged, self.on_qgis_layer_selection_changed))
+        for signal, slot in connections:
+            try:
+                signal.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        self._project_connections = []
+        self._connected_layers = {}
+
+    def schedule_table_refresh(self, *args):
+        self._table_timer.start()
 
     def set_tools(self, linear_poly_tool, stream_tool, segment_tool, eraser_tool, select_tool=None):
         self.linear_poly_tool = linear_poly_tool
@@ -253,15 +291,15 @@ class BambuLabelDockWidget(QDockWidget):
         self.eraser_tool = eraser_tool
         self.select_tool = select_tool
 
-        self.linear_poly_tool.feature_added.connect(self.update_features_table)
+        self.linear_poly_tool.feature_added.connect(self.schedule_table_refresh)
         self.linear_poly_tool.point_count_changed.connect(self.on_point_count_changed)
 
-        self.stream_tool.feature_added.connect(self.update_features_table)
+        self.stream_tool.feature_added.connect(self.schedule_table_refresh)
 
-        self.segment_tool.feature_added.connect(self.update_features_table)
+        self.segment_tool.feature_added.connect(self.schedule_table_refresh)
         self.segment_tool.point_count_changed.connect(self.on_point_count_changed)
 
-        self.eraser_tool.features_modified.connect(self.update_features_table)
+        self.eraser_tool.features_modified.connect(self.schedule_table_refresh)
 
         if self.select_tool:
             self.select_tool.feature_selected.connect(self.on_map_feature_selected)
@@ -840,7 +878,10 @@ class BambuLabelDockWidget(QDockWidget):
     # ==========================================
     # LÓGICA DE CAPAS Y PROYECTO
     # ==========================================
-    def refresh_layers_list(self):
+    def refresh_layers_list(self, *args):
+        # Olvida las capas que ya no están en el proyecto.
+        alive = QgsProject.instance().mapLayers()
+        self._connected_layers = {k: v for k, v in self._connected_layers.items() if k in alive}
         current_id = self.get_active_layer().id() if self.get_active_layer() else None
         self.combo_layers.blockSignals(True)
         self.combo_layers.clear()
@@ -868,7 +909,7 @@ class BambuLabelDockWidget(QDockWidget):
                 rasters.append(lyr.name())
         return sorted(rasters)
 
-    def refresh_raster_list(self):
+    def refresh_raster_list(self, *args):
         self.combo_raster.blockSignals(True)
         current_text = self.combo_raster.currentText()
         self.combo_raster.clear()
@@ -908,19 +949,20 @@ class BambuLabelDockWidget(QDockWidget):
             self.chk_editing.blockSignals(True)
             self.chk_editing.setChecked(layer.isEditable())
             self.chk_editing.blockSignals(False)
-            try:
-                layer.editingStopped.connect(self.update_features_table, Qt.UniqueConnection)
-            except Exception:
-                pass
-            try:
-                layer.selectionChanged.connect(self.on_qgis_layer_selection_changed, Qt.UniqueConnection)
-            except Exception:
-                pass
-            self.rebuild_dynamic_attribute_inputs(layer)
+            if layer.id() not in self._connected_layers:
+                layer.editingStopped.connect(self.schedule_table_refresh)
+                layer.selectionChanged.connect(self.on_qgis_layer_selection_changed)
+                self._connected_layers[layer.id()] = layer
+            # Solo al cambiar de capa, para no borrar lo escrito en los campos.
+            if layer.id() != self._attr_layer_id:
+                self._attr_layer_id = layer.id()
+                self.rebuild_dynamic_attribute_inputs(layer)
             self.update_features_table()
             sel_ids = layer.selectedFeatureIds()
-            self.on_map_feature_selected(sel_ids[-1] if sel_ids else -1)
+            self.on_map_feature_selected(sel_ids[-1] if sel_ids else None)
         else:
+            self._attr_layer_id = None
+            self.update_features_table()
             self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
 
     def rebuild_dynamic_attribute_inputs(self, layer):
@@ -963,7 +1005,8 @@ class BambuLabelDockWidget(QDockWidget):
                     QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
                 )
                 if res == QMessageBox.Save:
-                    layer.commitChanges()
+                    if not layer.commitChanges():
+                        QMessageBox.critical(self, "Error", f"No se pudieron guardar los cambios:\n{layer.commitErrors()}")
                 elif res == QMessageBox.Discard:
                     layer.rollBack()
                 else:
@@ -1084,9 +1127,7 @@ class BambuLabelDockWidget(QDockWidget):
                 break
 
         if id_field_name:
-            existing_ids = [feat[id_field_name] for feat in layer.getFeatures() if feat[id_field_name] is not None and str(feat[id_field_name]).isdigit()]
-            max_id = max(existing_ids) if existing_ids else 0
-            attrs[id_field_name] = max_id + 1
+            attrs[id_field_name] = self._next_id(layer, id_field_name)
 
         # 2. Imagen
         img_val = self.get_active_image_name()
@@ -1096,7 +1137,7 @@ class BambuLabelDockWidget(QDockWidget):
                 break
 
         # 3. Superficie
-        area_m2 = round(geom.area(), 2)
+        area_m2 = round(layer_area_m2(layer, geom), 2)
         for fn in fields:
             fn_l = fn.lower()
             if fn_l in ("superficie", "area", "area_m2"):
@@ -1115,48 +1156,97 @@ class BambuLabelDockWidget(QDockWidget):
     def is_confirm_dialog_enabled(self):
         return self.chk_confirm_dialog.isChecked()
 
-    def confirm_and_get_attributes(self, geom, is_merge=False):
+    def confirm_and_get_attributes(self, geom, merge_feature=None):
         """
-        Si la confirmación está activa, abre la ventana emergente BambuConfirmLabelDialog.
-        Permite al usuario verificar o editar Imagen, ID, Superficie y dar Aceptar o Cancelar.
+        Prepara los atributos de la figura y, si está activo, pide confirmación.
+        Al fusionar se parte de los datos del polígono existente.
         Retorna: (accepted: bool, attr_dict: dict)
         """
         layer = self.get_active_layer()
         if not layer:
             return False, {}
 
-        default_attrs = self.get_new_feature_attributes(geom)
+        if merge_feature is None:
+            attrs = self.get_new_feature_attributes(geom)
+        else:
+            attrs = {}
+            for field in layer.fields():
+                name = field.name()
+                if name.lower() == "fid":
+                    continue
+                value = merge_feature[name]
+                attrs[name] = None if value == NULL else value
+            attrs.update(self._area_attributes(layer, geom))
 
         if not self.is_confirm_dialog_enabled():
-            return True, default_attrs
+            # Sin ventana, al fusionar solo se actualiza la superficie.
+            if merge_feature is not None:
+                return True, self._area_attributes(layer, geom)
+            return True, attrs
 
         raster_names = self.get_available_raster_names()
-        dlg = BambuConfirmLabelDialog(self, layer, geom, default_attrs, raster_names, is_merge=is_merge)
-        if dlg.exec_() == QDialog.Accepted:
-            confirmed_attrs = dlg.get_attributes()
-            # Actualizar el nombre de imagen activo en el panel si el usuario lo cambió
-            for fn in confirmed_attrs:
-                if fn.lower() in ("imagen", "image"):
-                    self.set_active_image_name(confirmed_attrs[fn])
-                    break
-            return True, confirmed_attrs
-        else:
+        dlg = BambuConfirmLabelDialog(
+            self, layer, geom, attrs, raster_names, is_merge=merge_feature is not None
+        )
+        accepted = dlg.exec_() == QDialog.Accepted
+        confirmed = dlg.get_attributes() if accepted else {}
+        dlg.deleteLater()
+        if not accepted:
             return False, {}
 
-    def update_feature_attributes_after_edit(self, layer, fid, geom):
-        fields = layer.fields()
-        area_m2 = round(geom.area(), 2)
+        if merge_feature is not None:
+            # No convierte en texto vacío los campos que estaban sin valor.
+            confirmed = {
+                k: v for k, v in confirmed.items()
+                if k.lower() != "fid" and not (v == "" and attrs.get(k) is None)
+            }
+        else:
+            for name, value in confirmed.items():
+                if name.lower() in ("imagen", "image"):
+                    self.set_active_image_name(value)
+                    break
+        return True, confirmed
 
-        for fn in [f.name() for f in fields]:
-            fn_l = fn.lower()
-            idx = fields.indexOf(fn)
-            if fn_l in ("superficie", "area", "area_m2"):
-                layer.changeAttributeValue(fid, idx, area_m2)
-            elif fn_l == "area_ha":
-                layer.changeAttributeValue(fid, idx, round(area_m2 / 10000.0, 4))
-            elif fn_l in ("imagen", "image"):
-                img_val = self.get_active_image_name()
-                layer.changeAttributeValue(fid, idx, img_val)
+    def _area_attributes(self, layer, geom):
+        """Valores de los campos de superficie para la geometría dada."""
+        area = layer_area_m2(layer, geom)
+        values = {}
+        for field in layer.fields():
+            name = field.name()
+            if name.lower() in ("superficie", "area", "area_m2"):
+                values[name] = round(area, 2)
+            elif name.lower() == "area_ha":
+                values[name] = round(area / 10000.0, 4)
+        return values
+
+    def add_split_part(self, layer, source, geom):
+        """Nueva etiqueta con los datos de la original, id propio y su superficie."""
+        values = {}
+        for idx, field in enumerate(layer.fields()):
+            name = field.name()
+            if name.lower() == "fid":
+                continue
+            values[idx] = source[name]
+            if name.lower() == "id":
+                values[idx] = self._next_id(layer, name)
+        for name, value in self._area_attributes(layer, geom).items():
+            values[layer.fields().indexOf(name)] = value
+        layer.addFeature(QgsVectorLayerUtils.createFeature(layer, geom, values))
+
+    def _next_id(self, layer, id_field_name):
+        # Solo lee la columna id, sin geometrías.
+        request = QgsFeatureRequest().setFlags(QgsFeatureRequest.NoGeometry)
+        request.setSubsetOfAttributes([id_field_name], layer.fields())
+        existing = [
+            int(f[id_field_name]) for f in layer.getFeatures(request)
+            if str(f[id_field_name]).isdigit()
+        ]
+        return max(existing, default=0) + 1
+
+    def update_feature_attributes_after_edit(self, layer, fid, geom):
+        """Recalcula solo la superficie: Imagen y demás campos no se tocan."""
+        for name, value in self._area_attributes(layer, geom).items():
+            layer.changeAttributeValue(fid, layer.fields().indexOf(name), value)
 
     # ==========================================
     # DESHACER / REHACER / GUARDAR
@@ -1210,6 +1300,7 @@ class BambuLabelDockWidget(QDockWidget):
             self.lbl_summary.setText("Sin capa seleccionada")
             return
 
+        self._table_timer.stop()
         features = list(layer.getFeatures())
         field_names = [f.name() for f in layer.fields()]
 
@@ -1230,10 +1321,16 @@ class BambuLabelDockWidget(QDockWidget):
         self.table_features.setRowCount(len(features))
 
         total_area_m2 = 0.0
+        crs = layer.crs()
+        projected_m = not crs.isGeographic() and crs.mapUnits() == QgsUnitTypes.DistanceMeters
+        self.table_features.setUpdatesEnabled(False)
 
         for row, feat in enumerate(features):
             geom = feat.geometry()
-            area_m2 = geom.area() if geom else 0.0
+            if geom.isNull():
+                area_m2 = 0.0
+            else:
+                area_m2 = geom.area() if projected_m else layer_area_m2(layer, geom)
             total_area_m2 += area_m2
 
             for col_idx, col_name in enumerate(display_fields):
@@ -1253,12 +1350,13 @@ class BambuLabelDockWidget(QDockWidget):
                     item.setData(Qt.UserRole, feat.id())
                 self.table_features.setItem(row, col_idx, item)
 
+        self.table_features.setUpdatesEnabled(True)
         total_ha = total_area_m2 / 10000.0
         self.lbl_summary.setText(f"Total polígonos: {len(features)} | Superficie: {total_ha:.3f} ha ({total_area_m2:.1f} m²)")
 
     def update_selected_feature_info(self, layer, fid):
         """Muestra en el recuadro inferior todos los datos de la etiqueta seleccionada."""
-        if not layer or fid is None or fid < 0:
+        if not layer or fid is None:
             self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
             return
 
@@ -1281,7 +1379,7 @@ class BambuLabelDockWidget(QDockWidget):
 
         if not parts:
             geom = feat.geometry()
-            area_m2 = geom.area() if geom else 0.0
+            area_m2 = 0.0 if geom.isNull() else layer_area_m2(layer, geom)
             parts.append(f"<b>FID:</b> {fid}")
             parts.append(f"<b>Área geom.:</b> {area_m2:,.2f} m²")
 
@@ -1295,7 +1393,7 @@ class BambuLabelDockWidget(QDockWidget):
         if not layer:
             return
         sel_ids = layer.selectedFeatureIds()
-        self.on_map_feature_selected(sel_ids[-1] if sel_ids else -1)
+        self.on_map_feature_selected(sel_ids[-1] if sel_ids else None)
 
     def _find_table_row_by_fid(self, fid):
         for r in range(self.table_features.rowCount()):
@@ -1311,7 +1409,7 @@ class BambuLabelDockWidget(QDockWidget):
 
         self._syncing_selection = True
         try:
-            if fid is None or fid < 0:
+            if fid is None:
                 self.table_features.blockSignals(True)
                 self.table_features.clearSelection()
                 self.table_features.blockSignals(False)
@@ -1380,8 +1478,8 @@ class BambuLabelDockWidget(QDockWidget):
         fid = item.data(Qt.UserRole)
         feat = layer.getFeature(fid)
         if feat and feat.geometry():
-            box = feat.geometry().boundingBox()
-            box.grow(10.0)
+            box = self.canvas.mapSettings().layerExtentToOutputExtent(layer, feat.geometry().boundingBox())
+            box.scale(1.5)
             self.canvas.setExtent(box)
             self.canvas.refresh()
             layer.selectByIds([fid])
@@ -1403,7 +1501,6 @@ class BambuLabelDockWidget(QDockWidget):
         layer.deleteFeature(fid)
         layer.endEditCommand()
         layer.triggerRepaint()
-        self.canvas.refresh()
         self.update_features_table()
 
     # ==========================================
