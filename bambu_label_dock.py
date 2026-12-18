@@ -10,7 +10,7 @@ Versión 1.2:
 """
 import os
 import datetime
-from qgis.PyQt.QtCore import Qt, QDate, QSize, QTimer
+from qgis.PyQt.QtCore import Qt, QDate, QSize, QTimer, pyqtSignal
 from qgis.PyQt.QtWidgets import (
     QDockWidget,
     QWidget,
@@ -35,10 +35,11 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QScrollArea,
-    QFrame
+    QFrame,
+    QSizePolicy
 )
-from qgis.PyQt.QtGui import QColor
-from qgis.gui import QgsCollapsibleGroupBox
+from qgis.PyQt.QtGui import QColor, QFont
+from qgis.gui import QgsCollapsibleGroupBox, QgsMapToolPan
 from qgis.core import (
     QgsProject,
     QgsVectorLayer,
@@ -61,6 +62,60 @@ from qgis.PyQt.QtCore import QVariant
 
 from .geo import area_m2 as layer_area_m2, to_metric
 from .icons import get_icon
+
+
+# Herramientas del mapa: clave -> (nombre, icono, atributo del dock, ayuda)
+TOOL_SPECS = {
+    "polygon": ("Polígono lineal", "polygon", "linear_poly_tool",
+                "bordes rectos clic a clic; clic derecho, doble clic o Enter para terminar."),
+    "stream": ("Pincel flujo", "brush", "stream_tool",
+               "pinta a mano alzada manteniendo presionado el ratón."),
+    "segment": ("Tramos gruesos", "brush_segment", "segment_tool",
+                "segmentos punto a punto con el grosor del pincel."),
+    "eraser": ("Borrador", "eraser", "eraser_tool",
+               "recorta las etiquetas pasando el pincel por encima."),
+    "select": ("Selección", "select", "select_tool",
+               "clic sobre una etiqueta para seleccionarla y ver sus datos."),
+    "pan": ("Navegar", "pan", None, "mover y acercar el mapa."),
+}
+DRAW_TOOLS = ("polygon", "stream", "segment", "eraser")
+
+# Ancho mínimo del panel desplegado: debajo de esto el contenido se desplaza, no se deforma.
+MIN_PANEL_WIDTH = 230
+
+AREA_FIELDS = ("superficie", "area", "area_m2", "area_ha")
+SAVE_STYLE_IDLE = "font-weight: bold;"
+SAVE_STYLE_PENDING = "font-weight: bold; background-color: #ffe0b2; color: #e65100;"
+
+
+class WrapCheckBox(QWidget):
+    """Casilla con texto que se ajusta en varias líneas, para no fijar un ancho mínimo."""
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self._box = QCheckBox()
+        self._label = QLabel(text)
+        self._label.setWordWrap(True)
+        self._label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._label.mousePressEvent = lambda event: self._box.toggle()
+        self._box.toggled.connect(self.toggled)
+        row.addWidget(self._box, 0, Qt.AlignTop)
+        row.addWidget(self._label, 1)
+
+    def isChecked(self):
+        return self._box.isChecked()
+
+    def setChecked(self, checked):
+        self._box.setChecked(checked)
+
+    def setToolTip(self, text):
+        super().setToolTip(text)
+        self._box.setToolTip(text)
+        self._label.setToolTip(text)
 
 
 class BambuConfirmLabelDialog(QDialog):
@@ -229,6 +284,9 @@ class BambuConfirmLabelDialog(QDialog):
 
 
 class BambuLabelDockWidget(QDockWidget):
+    # Clave de la herramienta activa; vacía si no es una de las del plugin.
+    tool_changed = pyqtSignal(str)
+
     def __init__(self, iface, parent=None):
         super().__init__("BambuLabel Studio — Etiquetado Rápido", parent)
         self.iface = iface
@@ -246,6 +304,7 @@ class BambuLabelDockWidget(QDockWidget):
         self._syncing_selection = False
         self._connected_layers = {}
         self._attr_layer_id = None
+        self._display_fields = []
 
         # Agrupa varias peticiones de refresco seguidas en una sola.
         self._table_timer = QTimer(self)
@@ -262,9 +321,11 @@ class BambuLabelDockWidget(QDockWidget):
             (QgsProject.instance().layersRemoved, self.refresh_layers_list),
             (QgsProject.instance().layersAdded, self.refresh_raster_list),
             (QgsProject.instance().layersRemoved, self.refresh_raster_list),
+            (self.canvas.mapToolSet, self.on_map_tool_changed),
         ]
         for signal, slot in self._project_connections:
             signal.connect(slot)
+        self.on_map_tool_changed(self.canvas.mapTool())
 
     def cleanup(self):
         """Desconecta las señales externas antes de destruir el panel."""
@@ -273,6 +334,9 @@ class BambuLabelDockWidget(QDockWidget):
         for layer in self._connected_layers.values():
             connections.append((layer.editingStopped, self.schedule_table_refresh))
             connections.append((layer.selectionChanged, self.on_qgis_layer_selection_changed))
+            connections.append((layer.layerModified, self.update_save_state))
+            connections.append((layer.editingStarted, self.update_save_state))
+            connections.append((layer.editingStopped, self.update_save_state))
         for signal, slot in connections:
             try:
                 signal.disconnect(slot)
@@ -310,10 +374,10 @@ class BambuLabelDockWidget(QDockWidget):
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(8)
 
-        # Barra superior rápida con botón de pliegue hacia barra de símbolos
+        # Barra superior con el botón de plegado
         h_top_bar = QHBoxLayout()
         h_top_bar.setContentsMargins(0, 0, 0, 2)
-        lbl_brand = QLabel("🌿 <b>Secciones</b>")
+        lbl_brand = QLabel("🌿 <b>BambuLabel</b>")
         lbl_brand.setStyleSheet("color: #1b5e20; font-size: 11px;")
         h_top_bar.addWidget(lbl_brand)
         h_top_bar.addStretch(1)
@@ -321,9 +385,9 @@ class BambuLabelDockWidget(QDockWidget):
         self.btn_collapse_panel = QToolButton()
         self.btn_collapse_panel.setIcon(get_icon("collapse_panel"))
         self.btn_collapse_panel.setIconSize(QSize(18, 18))
-        self.btn_collapse_panel.setText(" Plegar panel")
+        self.btn_collapse_panel.setText(" Plegar")
         self.btn_collapse_panel.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_collapse_panel.setToolTip("Plegar el panel mostrando solo los símbolos de las secciones para despejar el mapa")
+        self.btn_collapse_panel.setToolTip("Plegar el panel: queda solo la barra con las herramientas de dibujo")
         self.btn_collapse_panel.setStyleSheet(
             "QToolButton { background-color: #e8f5e9; color: #1b5e20; font-weight: bold; "
             "border: 1px solid #a5d6a7; border-radius: 4px; padding: 2px 8px; }"
@@ -334,9 +398,9 @@ class BambuLabelDockWidget(QDockWidget):
         layout.addLayout(h_top_bar)
 
         # ==========================================
-        # 1. GESTIÓN DE CAPA DE ETIQUETAS
+        # 1. CAPA DE ETIQUETAS
         # ==========================================
-        grp_layer = QgsCollapsibleGroupBox("1. Capa de Etiquetas (Vectorial)")
+        grp_layer = QgsCollapsibleGroupBox("1. Capa de etiquetas")
         grp_layer.setCollapsed(True)
         self.grp_layer = grp_layer
         l_lay = QVBoxLayout(grp_layer)
@@ -354,168 +418,134 @@ class BambuLabelDockWidget(QDockWidget):
         l_lay.addLayout(h_combo)
 
         h_layer_btns = QHBoxLayout()
-        self.btn_new_layer = QPushButton("➕ Nueva Capa (.shp)")
+        self.btn_new_layer = QPushButton(" Nueva capa")
         self.btn_new_layer.setIcon(get_icon("new_layer"))
+        self.btn_new_layer.setToolTip("Crear una capa nueva de etiquetas (.shp o .gpkg)")
         self.btn_new_layer.setStyleSheet("font-weight: bold; background-color: #e8f5e9; color: #1b5e20;")
         self.btn_new_layer.clicked.connect(self.create_new_layer_dialog)
         h_layer_btns.addWidget(self.btn_new_layer)
 
-        self.btn_load_layer = QPushButton("📂 Cargar SHP")
+        self.btn_load_layer = QPushButton(" Cargar")
         self.btn_load_layer.setIcon(get_icon("import"))
+        self.btn_load_layer.setToolTip("Cargar una capa de etiquetas existente")
         self.btn_load_layer.clicked.connect(self.load_existing_layer)
         h_layer_btns.addWidget(self.btn_load_layer)
         l_lay.addLayout(h_layer_btns)
 
-        self.chk_editing = QCheckBox("Modo Edición activo (Conmutar lápiz)")
-        self.chk_editing.stateChanged.connect(self.toggle_layer_editing)
+        self.chk_editing = WrapCheckBox("Modo edición (lápiz)")
+        self.chk_editing.setToolTip("Activa o desactiva la edición de la capa, igual que el lápiz de QGIS")
+        self.chk_editing.toggled.connect(self.toggle_layer_editing)
         l_lay.addWidget(self.chk_editing)
 
         layout.addWidget(grp_layer)
 
         # ==========================================
-        # 2. HERRAMIENTAS DE DIBUJO Y AUTO-RELLENO
+        # 2. HERRAMIENTAS
         # ==========================================
-        grp_tools = QgsCollapsibleGroupBox("2. Herramientas de Dibujo")
+        grp_tools = QgsCollapsibleGroupBox("2. Herramientas")
         grp_tools.setCollapsed(False)
         self.grp_tools = grp_tools
         l_tools = QVBoxLayout(grp_tools)
 
-        # Primary drawing modes
-        h_modes = QHBoxLayout()
+        self.combo_tool = QComboBox()
+        self._build_tool_combo()
+        self.combo_tool.activated.connect(self.on_tool_combo_activated)
+        l_tools.addWidget(self.combo_tool)
 
-        # Polígono Lineal estilo QGIS (Bordes rectos directos sin círculos)
-        self.btn_linear_poly = QPushButton(" Polígono Lineal")
-        self.btn_linear_poly.setIcon(get_icon("polygon"))
-        self.btn_linear_poly.setCheckable(True)
-        self.btn_linear_poly.setChecked(True)
-        self.btn_linear_poly.setToolTip("Dibuja bordes lineales precisos clic a clic (Estilo QGIS). Clic derecho o doble clic para terminar.")
-        self.btn_linear_poly.setStyleSheet("QPushButton:checked { background-color: #c8e6c9; font-weight: bold; color: #1b5e20; }")
-        self.btn_linear_poly.clicked.connect(self.activate_linear_poly)
-        h_modes.addWidget(self.btn_linear_poly)
+        # Selección y Navegar: botones directos junto a la lista de dibujo
+        h_nav = QHBoxLayout()
+        self._nav_buttons = {}
+        for key in ("select", "pan"):
+            name, icon_name, _attr, tip = TOOL_SPECS[key]
+            btn = QPushButton(" " + name)
+            btn.setIcon(get_icon(icon_name))
+            btn.setCheckable(True)
+            btn.setToolTip(tip)
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            btn.clicked.connect(lambda _checked=False, k=key: self._on_nav_clicked(k))
+            h_nav.addWidget(btn)
+            self._nav_buttons[key] = btn
+        l_tools.addLayout(h_nav)
 
-        # Pincel por Flujo
-        self.btn_stream = QPushButton(" Pincel Flujo")
-        self.btn_stream.setIcon(get_icon("brush"))
-        self.btn_stream.setCheckable(True)
-        self.btn_stream.setToolTip("Pinta libremente a mano alzada manteniendo presionado el ratón.")
-        self.btn_stream.setStyleSheet("QPushButton:checked { background-color: #b2dfdb; font-weight: bold; color: #004d40; }")
-        self.btn_stream.clicked.connect(self.activate_stream_brush)
-        h_modes.addWidget(self.btn_stream)
-        l_tools.addLayout(h_modes)
-
-        h_submodes = QHBoxLayout()
-        # Pincel por tramos gruesos
-        self.btn_segment = QPushButton(" Tramos Gruesos")
-        self.btn_segment.setIcon(get_icon("brush_segment"))
-        self.btn_segment.setCheckable(True)
-        self.btn_segment.setToolTip("Segmentos punto a punto con grosor de pincel.")
-        self.btn_segment.setStyleSheet("QPushButton:checked { background-color: #d1c4e9; font-weight: bold; color: #311b92; }")
-        self.btn_segment.clicked.connect(self.activate_segment_brush)
-        h_submodes.addWidget(self.btn_segment)
-
-        # Borrador
-        self.btn_eraser = QPushButton(" Borrador")
-        self.btn_eraser.setIcon(get_icon("eraser"))
-        self.btn_eraser.setCheckable(True)
-        self.btn_eraser.setStyleSheet("QPushButton:checked { background-color: #f8bbd0; font-weight: bold; color: #880e4f; }")
-        self.btn_eraser.clicked.connect(self.activate_eraser)
-        h_submodes.addWidget(self.btn_eraser)
-
-        # Seleccionar etiqueta en mapa
-        self.btn_select_map = QPushButton(" Seleccionar")
-        self.btn_select_map.setIcon(get_icon("select"))
-        self.btn_select_map.setCheckable(True)
-        self.btn_select_map.setToolTip("Haz clic sobre una etiqueta en el mapa para seleccionarla y ver sus datos en la tabla.")
-        self.btn_select_map.setStyleSheet("QPushButton:checked { background-color: #fff9c4; font-weight: bold; color: #f57f17; }")
-        self.btn_select_map.clicked.connect(self.activate_select_tool)
-        h_submodes.addWidget(self.btn_select_map)
-
-        self.btn_pan = QPushButton("✋ Navegar")
-        self.btn_pan.clicked.connect(self.activate_pan)
-        h_submodes.addWidget(self.btn_pan)
-        l_tools.addLayout(h_submodes)
-
-        # Botón para deshacer el último clic del polígono/segmento
-        self.btn_undo_point = QPushButton(" ↩️ Deshacer último clic (Ctrl+Z / Backspace)")
+        self.btn_undo_point = QPushButton(" Deshacer clic")
         self.btn_undo_point.setIcon(get_icon("undo_point"))
-        self.btn_undo_point.setToolTip("Elimina únicamente el último clic colocado durante el trazado.")
+        self.btn_undo_point.setToolTip("Elimina el último clic del trazado (Backspace / Ctrl+Z)")
         self.btn_undo_point.setEnabled(False)
         self.btn_undo_point.setStyleSheet("color: #e65100; font-weight: bold;")
         self.btn_undo_point.clicked.connect(self.undo_last_point_clicked)
         l_tools.addWidget(self.btn_undo_point)
 
-        # AUTO-RELLENO DE HUECOS (EFECTO DONA / ÁRBOL)
-        self.chk_fill_holes = QCheckBox("Rellenar centro automáticamente (Efecto dona / árbol)")
-        self.chk_fill_holes.setChecked(True)
-        self.chk_fill_holes.setStyleSheet("font-weight: bold; color: #1b5e20;")
-        self.chk_fill_holes.setToolTip(
-            "Al delinear el contorno cerrado de un árbol o figura con hueco interior,\n"
-            "el centro se rellena automáticamente convirtiéndose en un polígono 100% sólido."
-        )
-        l_tools.addWidget(self.chk_fill_holes)
+        # Ajustes poco frecuentes, plegados por defecto
+        grp_adv = QgsCollapsibleGroupBox("Configuración avanzada")
+        grp_adv.setCollapsed(True)
+        self.grp_advanced = grp_adv
+        l_adv = QVBoxLayout(grp_adv)
 
-        # Suavizado de trazo (Anti-tambaleo)
         h_smooth = QHBoxLayout()
-        h_smooth.addWidget(QLabel("Suavizado:"))
+        self.lbl_smooth_desc = QLabel()
+        self.lbl_smooth_desc.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        h_smooth.addWidget(self.lbl_smooth_desc, 1)
         self.spin_smooth = QSpinBox()
         self.spin_smooth.setRange(0, 4)
-        self.spin_smooth.setValue(1) # Leve por defecto para polígono lineal
+        self.spin_smooth.setValue(1)
+        self.spin_smooth.setMaximumWidth(60)
+        self.spin_smooth.setToolTip("0 = sin filtro. Más alto = curvas más suaves y menos temblor.")
         self.spin_smooth.valueChanged.connect(self.on_spin_smooth_changed)
         h_smooth.addWidget(self.spin_smooth)
+        l_adv.addLayout(h_smooth)
+        self.on_spin_smooth_changed(self.spin_smooth.value())
 
-        self.lbl_smooth_desc = QLabel("Leve (Bordes limpios)")
-        self.lbl_smooth_desc.setStyleSheet("color: #1b5e20;")
-        h_smooth.addWidget(self.lbl_smooth_desc)
-        l_tools.addLayout(h_smooth)
-
-        # Radio de pincel (para modos Flujo y Tramos)
         h_rad = QHBoxLayout()
-        h_rad.addWidget(QLabel("Grosor / Radio (m):"))
+        lbl_rad = QLabel("Grosor / radio:")
+        lbl_rad.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        h_rad.addWidget(lbl_rad, 1)
         self.spin_radius = QDoubleSpinBox()
         self.spin_radius.setRange(0.2, 50.0)
         self.spin_radius.setValue(2.5)
         self.spin_radius.setSingleStep(0.5)
         self.spin_radius.setSuffix(" m")
+        self.spin_radius.setMaximumWidth(90)
+        self.spin_radius.setToolTip("Radio del pincel, del borrador y de los tramos gruesos")
         self.spin_radius.valueChanged.connect(self.on_spin_radius_changed)
         h_rad.addWidget(self.spin_radius)
+        l_adv.addLayout(h_rad)
 
-        for rad_val in [1.0, 2.5, 5.0]:
-            btn_p = QPushButton(f"{rad_val}m")
-            btn_p.setMaximumWidth(40)
-            btn_p.clicked.connect(lambda ch, r=rad_val: self.set_preset_radius(r))
-            h_rad.addWidget(btn_p)
-
-        l_tools.addLayout(h_rad)
-
-        self.chk_merge = QCheckBox("Fusionar automáticamente con polígonos que se toquen")
-        self.chk_merge.setChecked(True)
-        l_tools.addWidget(self.chk_merge)
-
-        self.chk_confirm_dialog = QCheckBox("Mostrar ventana de atributos al terminar figura")
-        self.chk_confirm_dialog.setChecked(True)
-        self.chk_confirm_dialog.setStyleSheet("font-weight: bold; color: #0d47a1;")
-        self.chk_confirm_dialog.setToolTip(
-            "Al completar la figura, abre una ventana emergente para revisar y editar los datos\n"
-            "(ID, Imagen, Superficie) antes de guardarla o cancelarla."
+        self.chk_fill_holes = WrapCheckBox("Rellenar el centro (efecto dona / árbol)")
+        self.chk_fill_holes.setChecked(True)
+        self.chk_fill_holes.setToolTip(
+            "Al delinear solo el contorno de una figura con hueco interior,\n"
+            "el centro se rellena y queda un polígono sólido."
         )
-        l_tools.addWidget(self.chk_confirm_dialog)
+        l_adv.addWidget(self.chk_fill_holes)
 
+        self.chk_merge = WrapCheckBox("Fusionar con polígonos que se toquen")
+        self.chk_merge.setChecked(True)
+        l_adv.addWidget(self.chk_merge)
+
+        self.chk_confirm_dialog = WrapCheckBox("Mostrar ventana de atributos al terminar")
+        self.chk_confirm_dialog.setChecked(True)
+        self.chk_confirm_dialog.setToolTip(
+            "Al completar la figura se abre una ventana para revisar y editar los datos\n"
+            "(id, Imagen, Superficie) antes de guardarla o cancelarla."
+        )
+        l_adv.addWidget(self.chk_confirm_dialog)
+
+        l_tools.addWidget(grp_adv)
         layout.addWidget(grp_tools)
 
         # ==========================================
-        # 3. ATRIBUTOS DINÁMICOS DE LA CAPA
+        # 3. ATRIBUTOS DE LA CAPA ACTIVA
         # ==========================================
-        self.grp_attr = QgsCollapsibleGroupBox("3. Atributos de la Capa Activa")
+        self.grp_attr = QgsCollapsibleGroupBox("3. Atributos")
         self.grp_attr.setCollapsed(True)
         self.layout_attr = QVBoxLayout(self.grp_attr)
 
-        h_img = QHBoxLayout()
-        h_img.addWidget(QLabel("Imagen activa:"))
+        # Etiqueta sobre el desplegable: así no fuerza un ancho mínimo.
+        self.layout_attr.addWidget(QLabel("Imagen activa:"))
         self.combo_raster = QComboBox()
         self.combo_raster.setEditable(True)
-        self.combo_raster.setToolTip("GeoTIFF asignado automáticamente a la columna 'Imagen' (editable o seleccionable)")
-        h_img.addWidget(self.combo_raster, 1)
-        self.layout_attr.addLayout(h_img)
+        self.combo_raster.setToolTip("GeoTIFF asignado a la columna 'Imagen' (editable o seleccionable)")
+        self.layout_attr.addWidget(self.combo_raster)
 
         self.widget_dynamic_fields = QWidget()
         self.grid_dynamic = QGridLayout(self.widget_dynamic_fields)
@@ -527,31 +557,35 @@ class BambuLabelDockWidget(QDockWidget):
         # ==========================================
         # 4. HISTORIAL Y GUARDADO
         # ==========================================
-        grp_hist = QgsCollapsibleGroupBox("4. Historial y Guardado")
+        grp_hist = QgsCollapsibleGroupBox("4. Historial y guardado")
         grp_hist.setCollapsed(True)
         self.grp_hist = grp_hist
         l_hist = QVBoxLayout(grp_hist)
 
         h_undo = QHBoxLayout()
-        self.btn_undo = QPushButton(" Deshacer figura (Ctrl+Z)")
+        self.btn_undo = QPushButton(" Deshacer")
         self.btn_undo.setIcon(get_icon("undo"))
+        self.btn_undo.setToolTip("Deshace la última figura (Ctrl+Z)")
         self.btn_undo.clicked.connect(self.undo_action)
         h_undo.addWidget(self.btn_undo)
 
-        self.btn_redo = QPushButton(" Rehacer (Ctrl+Y)")
+        self.btn_redo = QPushButton(" Rehacer")
         self.btn_redo.setIcon(get_icon("redo"))
+        self.btn_redo.setToolTip("Rehace lo deshecho (Ctrl+Y)")
         self.btn_redo.clicked.connect(self.redo_action)
         h_undo.addWidget(self.btn_redo)
         l_hist.addLayout(h_undo)
 
         h_save = QHBoxLayout()
-        self.btn_save = QPushButton("💾 Guardar en Disco")
-        self.btn_save.setStyleSheet("font-weight: bold;")
+        self.btn_save = QPushButton("💾 Guardar")
+        self.btn_save.setToolTip("Escribe los cambios en el archivo de la capa")
+        self.btn_save.setStyleSheet(SAVE_STYLE_IDLE)
         self.btn_save.clicked.connect(self.save_edits)
         h_save.addWidget(self.btn_save)
 
-        self.btn_full_table = QPushButton("📊 Tabla QGIS (F6)")
+        self.btn_full_table = QPushButton(" Tabla (F6)")
         self.btn_full_table.setIcon(get_icon("table"))
+        self.btn_full_table.setToolTip("Abre la tabla de atributos completa de QGIS")
         self.btn_full_table.clicked.connect(self.open_full_attribute_table)
         h_save.addWidget(self.btn_full_table)
         l_hist.addLayout(h_save)
@@ -559,44 +593,44 @@ class BambuLabelDockWidget(QDockWidget):
         layout.addWidget(grp_hist)
 
         # ==========================================
-        # 5. TABLA RESUMEN DE ETIQUETAS
+        # 5. TABLA DE ETIQUETAS (editable)
         # ==========================================
-        grp_table = QgsCollapsibleGroupBox("5. Etiquetas Creadas (Doble clic para Zoom)")
+        grp_table = QgsCollapsibleGroupBox("5. Etiquetas creadas")
         grp_table.setCollapsed(False)
         self.grp_table = grp_table
         l_table = QVBoxLayout(grp_table)
 
-        h_table_top = QHBoxLayout()
-        h_table_top.setContentsMargins(0, 0, 0, 2)
-        lbl_tbl_hint = QLabel("Registros de la capa:")
+        lbl_tbl_hint = QLabel("Doble clic en una celda para editarla. Los cambios se guardan con «Guardar».")
+        lbl_tbl_hint.setWordWrap(True)
         lbl_tbl_hint.setStyleSheet("color: #555; font-size: 11px;")
-        h_table_top.addWidget(lbl_tbl_hint)
-        h_table_top.addStretch(1)
+        l_table.addWidget(lbl_tbl_hint)
 
-        self.btn_refresh_table = QToolButton()
+        h_table_top = QHBoxLayout()
+        self.btn_refresh_table = QPushButton(" Actualizar")
         self.btn_refresh_table.setIcon(get_icon("refresh"))
-        self.btn_refresh_table.setIconSize(QSize(15, 15))
-        self.btn_refresh_table.setText(" Actualizar")
-        self.btn_refresh_table.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_refresh_table.setToolTip("Actualizar tabla y recalcular totales si se modificaron datos o geometrías")
-        self.btn_refresh_table.setStyleSheet(
-            "QToolButton { background-color: #f1f8e9; color: #2e7d32; font-weight: bold; "
-            "border: 1px solid #c5e1a5; border-radius: 3px; padding: 2px 6px; }"
-            "QToolButton:hover { background-color: #dcedc8; }"
-        )
+        self.btn_refresh_table.setToolTip("Recarga la tabla y recalcula los totales")
         self.btn_refresh_table.clicked.connect(self.refresh_features_table_manual)
         h_table_top.addWidget(self.btn_refresh_table)
+
+        self.btn_save_table = QPushButton("💾 Guardar")
+        self.btn_save_table.setToolTip("Escribe en el archivo las ediciones, los dibujos y los borrados pendientes")
+        self.btn_save_table.setStyleSheet(SAVE_STYLE_IDLE)
+        self.btn_save_table.clicked.connect(self.save_edits)
+        h_table_top.addWidget(self.btn_save_table)
         l_table.addLayout(h_table_top)
 
         self.table_features = QTableWidget(0, 3)
         self.table_features.setHorizontalHeaderLabels(["ID", "Imagen", "Superficie"])
         self.table_features.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table_features.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_features.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table_features.setMinimumHeight(140)
         self.table_features.cellClicked.connect(self.on_table_cell_clicked)
         self.table_features.cellDoubleClicked.connect(self.on_table_cell_double_clicked)
+        self.table_features.itemChanged.connect(self.on_table_item_changed)
         l_table.addWidget(self.table_features)
 
-        self.lbl_selected_info = QLabel("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+        self.lbl_selected_info = QLabel("Etiqueta seleccionada: ninguna")
         self.lbl_selected_info.setWordWrap(True)
         self.lbl_selected_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.lbl_selected_info.setStyleSheet(
@@ -606,25 +640,26 @@ class BambuLabelDockWidget(QDockWidget):
         l_table.addWidget(self.lbl_selected_info)
 
         self.lbl_summary = QLabel("Total polígonos: 0 | Superficie: 0.00 ha")
+        self.lbl_summary.setWordWrap(True)
         self.lbl_summary.setStyleSheet("font-weight: bold; color: #2e7d32;")
         l_table.addWidget(self.lbl_summary)
 
         h_tab_acts = QHBoxLayout()
-        self.btn_select_table_map = QPushButton("🎯 Seleccionar en mapa")
+        self.btn_select_table_map = QPushButton(" Elegir")
         self.btn_select_table_map.setIcon(get_icon("select"))
-        self.btn_select_table_map.setCheckable(True)
-        self.btn_select_table_map.setToolTip("Activa el puntero para seleccionar una etiqueta directamente en el mapa")
-        self.btn_select_table_map.setStyleSheet("QPushButton:checked { background-color: #fff9c4; font-weight: bold; color: #f57f17; }")
+        self.btn_select_table_map.setToolTip("Activa la herramienta Selección para elegir una etiqueta en el mapa")
         self.btn_select_table_map.clicked.connect(self.activate_select_tool)
         h_tab_acts.addWidget(self.btn_select_table_map)
 
-        self.btn_zoom_selected = QPushButton("🔍 Zoom")
+        self.btn_zoom_selected = QPushButton(" Zoom")
         self.btn_zoom_selected.setIcon(get_icon("zoom"))
+        self.btn_zoom_selected.setToolTip("Acerca el mapa a la etiqueta de la fila elegida")
         self.btn_zoom_selected.clicked.connect(self.zoom_to_selected)
         h_tab_acts.addWidget(self.btn_zoom_selected)
 
-        self.btn_delete_selected = QPushButton("🗑️ Eliminar")
+        self.btn_delete_selected = QPushButton(" Borrar")
         self.btn_delete_selected.setIcon(get_icon("delete"))
+        self.btn_delete_selected.setToolTip("Elimina la etiqueta de la fila elegida")
         self.btn_delete_selected.clicked.connect(self.delete_selected_feature)
         h_tab_acts.addWidget(self.btn_delete_selected)
         l_table.addLayout(h_tab_acts)
@@ -634,18 +669,20 @@ class BambuLabelDockWidget(QDockWidget):
         # ==========================================
         # 6. EXPORTACIÓN
         # ==========================================
-        grp_export = QgsCollapsibleGroupBox("6. Exportar Etiquetas")
+        grp_export = QgsCollapsibleGroupBox("6. Exportar")
         grp_export.setCollapsed(True)
         self.grp_export = grp_export
         l_exp = QHBoxLayout(grp_export)
 
-        btn_exp_shp = QPushButton("Exportar SHP")
+        btn_exp_shp = QPushButton(" SHP")
         btn_exp_shp.setIcon(get_icon("export"))
+        btn_exp_shp.setToolTip("Exportar la capa a Shapefile")
         btn_exp_shp.clicked.connect(lambda: self.export_layer("shp"))
         l_exp.addWidget(btn_exp_shp)
 
-        btn_exp_geojson = QPushButton("Exportar GeoJSON")
+        btn_exp_geojson = QPushButton(" GeoJSON")
         btn_exp_geojson.setIcon(get_icon("export"))
+        btn_exp_geojson.setToolTip("Exportar la capa a GeoJSON")
         btn_exp_geojson.clicked.connect(lambda: self.export_layer("geojson"))
         l_exp.addWidget(btn_exp_geojson)
 
@@ -653,13 +690,20 @@ class BambuLabelDockWidget(QDockWidget):
 
         layout.addStretch(1)
 
+        # Adaptación al ancho: nada fuerza un ancho mínimo grande.
+        for button in container.findChildren(QPushButton):
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        for combo in container.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(3)
+
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.NoFrame)
         self.scroll_area.setWidget(container)
 
         # ==========================================
-        # BARRA LATERAL COMPACTA DE SÍMBOLOS (MODO PLEGADO)
+        # BARRA COMPACTA (PANEL PLEGADO): solo herramientas de dibujo
         # ==========================================
         self.compact_bar = QWidget()
         self.compact_bar.setVisible(False)
@@ -671,7 +715,7 @@ class BambuLabelDockWidget(QDockWidget):
         self.btn_expand_panel.setIcon(get_icon("expand_panel"))
         self.btn_expand_panel.setIconSize(QSize(24, 24))
         self.btn_expand_panel.setFixedSize(40, 36)
-        self.btn_expand_panel.setToolTip("Desplegar panel completo BambuLabel")
+        self.btn_expand_panel.setToolTip("Desplegar el panel completo")
         self.btn_expand_panel.setStyleSheet(
             "QToolButton { background-color: #c8e6c9; border: 1px solid #81c784; border-radius: 5px; }"
             "QToolButton:hover { background-color: #a5d6a7; }"
@@ -684,27 +728,23 @@ class BambuLabelDockWidget(QDockWidget):
         sep_line.setFrameShadow(QFrame.Sunken)
         l_compact.addWidget(sep_line)
 
-        section_specs = [
-            ("new_layer", "1. Capa de Etiquetas (Vectorial) — Clic para desplegar", self.grp_layer),
-            ("polygon", "2. Herramientas de Dibujo — Clic para desplegar", self.grp_tools),
-            ("attributes", "3. Atributos de la Capa Activa — Clic para desplegar", self.grp_attr),
-            ("history_save", "4. Historial y Guardado — Clic para desplegar", self.grp_hist),
-            ("table", "5. Etiquetas Creadas (Tabla) — Clic para desplegar", self.grp_table),
-            ("export", "6. Exportar Etiquetas — Clic para desplegar", self.grp_export),
-        ]
-
-        for icon_name, tip_text, target_grp in section_specs:
-            btn_sec = QToolButton()
-            btn_sec.setIcon(get_icon(icon_name))
-            btn_sec.setIconSize(QSize(22, 22))
-            btn_sec.setFixedSize(40, 36)
-            btn_sec.setToolTip(tip_text)
-            btn_sec.setStyleSheet(
+        self._tool_buttons = {}
+        for key in DRAW_TOOLS:
+            name, icon_name, _attr, tip = TOOL_SPECS[key]
+            btn_tool = QToolButton()
+            btn_tool.setIcon(get_icon(icon_name))
+            btn_tool.setIconSize(QSize(22, 22))
+            btn_tool.setFixedSize(40, 36)
+            btn_tool.setCheckable(True)
+            btn_tool.setToolTip(f"{name}: {tip}")
+            btn_tool.setStyleSheet(
                 "QToolButton { background-color: #fafafa; border: 1px solid #dcdcdc; border-radius: 5px; }"
                 "QToolButton:hover { background-color: #e8f5e9; border-color: #81c784; }"
+                "QToolButton:checked { background-color: #c8e6c9; border: 2px solid #388e3c; }"
             )
-            btn_sec.clicked.connect(lambda ch=False, g=target_grp: self.expand_from_icon_bar(g))
-            l_compact.addWidget(btn_sec, 0, Qt.AlignHCenter)
+            btn_tool.clicked.connect(lambda ch=False, k=key: self.activate_tool(k))
+            l_compact.addWidget(btn_tool, 0, Qt.AlignHCenter)
+            self._tool_buttons[key] = btn_tool
 
         l_compact.addStretch(1)
 
@@ -717,9 +757,9 @@ class BambuLabelDockWidget(QDockWidget):
         self.setWidget(root_widget)
 
     def collapse_to_icon_bar(self):
-        """Pliega el panel dejando únicamente la barra vertical de símbolos."""
+        """Pliega el panel dejando solo la barra vertical con las herramientas de dibujo."""
         if not self._is_panel_collapsed:
-            self._saved_expanded_width = max(self.width(), 320)
+            self._saved_expanded_width = max(self.width(), MIN_PANEL_WIDTH)
             self._saved_expanded_height = max(self.height(), 450)
             self._is_panel_collapsed = True
 
@@ -737,16 +777,16 @@ class BambuLabelDockWidget(QDockWidget):
                 mw.resizeDocks([self], [54], Qt.Horizontal)
 
     def expand_from_icon_bar(self, target_section=None):
-        """Despliega nuevamente el panel completo y opcionalmente abre la sección elegida."""
+        """Despliega el panel completo y, opcionalmente, abre la sección elegida."""
         self._is_panel_collapsed = False
         self.setWindowTitle("BambuLabel Studio — Etiquetado Rápido")
-        self.setMinimumWidth(260)
+        self.setMinimumWidth(MIN_PANEL_WIDTH)
         self.setMaximumWidth(16777215)
 
         self.compact_bar.setVisible(False)
         self.scroll_area.setVisible(True)
 
-        restore_w = max(self._saved_expanded_width, 320)
+        restore_w = max(self._saved_expanded_width, MIN_PANEL_WIDTH)
         if self.isFloating():
             self.resize(restore_w, max(self._saved_expanded_height, self.height()))
         else:
@@ -761,91 +801,100 @@ class BambuLabelDockWidget(QDockWidget):
     # ==========================================
     # LÓGICA DE HERRAMIENTAS
     # ==========================================
+    def _build_tool_combo(self):
+        """Lista de herramientas agrupada: Dibujo, Selección y Navegar."""
+        combo = self.combo_tool
+        for key in DRAW_TOOLS:
+            name, icon_name, _attr, tip = TOOL_SPECS[key]
+            combo.addItem(get_icon(icon_name), name, key)
+            combo.setItemData(combo.count() - 1, tip, Qt.ToolTipRole)
+
+        combo.setToolTip("Herramientas de dibujo")
+        if hasattr(combo, "setPlaceholderText"):
+            combo.setPlaceholderText("Dibujo")
+        combo.setCurrentIndex(-1)
+
+    def on_tool_combo_activated(self, index):
+        key = self.combo_tool.itemData(index)
+        if key:
+            self.activate_tool(key)
+
+    def _on_nav_clicked(self, key):
+        self.activate_tool(key)
+        # Si la herramienta ya estaba activa no hay cambio en el mapa: reajusta el botón
+        self.on_map_tool_changed(self.canvas.mapTool())
+
+    def _key_for_tool(self, tool):
+        if tool is None:
+            return None
+        if isinstance(tool, QgsMapToolPan):
+            return "pan"
+        for key, spec in TOOL_SPECS.items():
+            attr = spec[2]
+            if attr and getattr(self, attr, None) is tool:
+                return key
+        return None
+
+    def on_map_tool_changed(self, new_tool=None, old_tool=None):
+        """Mantiene la lista y la barra compacta alineadas con la herramienta del mapa."""
+        key = self._key_for_tool(new_tool)
+        self.combo_tool.setCurrentIndex(self.combo_tool.findData(key) if key else -1)
+        for tool_key, button in self._tool_buttons.items():
+            button.setChecked(tool_key == key)
+        for tool_key, button in self._nav_buttons.items():
+            button.setChecked(tool_key == key)
+        self.tool_changed.emit(key or "")
+
+    def activate_tool(self, key):
+        if key == "pan":
+            self.iface.actionPan().trigger()
+            return
+
+        if not self.get_active_layer():
+            texts = {
+                "eraser": "Seleccione una capa de etiquetas antes de usar el borrador.",
+                "select": "Seleccione una capa de etiquetas antes de seleccionar en el mapa.",
+            }
+            QMessageBox.warning(
+                self, "Atención",
+                texts.get(key, "Seleccione o cree una capa de etiquetas antes de dibujar."),
+            )
+            self.on_map_tool_changed(self.canvas.mapTool())
+            return
+
+        tool = getattr(self, TOOL_SPECS[key][2])
+        if tool:
+            self.canvas.setMapTool(tool)
+
     def on_point_count_changed(self, count):
         self.btn_undo_point.setEnabled(count > 0)
         if count > 0:
-            self.btn_undo_point.setText(f" ↩️ Deshacer clic (Puntos actuales: {count})")
+            self.btn_undo_point.setText(f" Deshacer clic ({count})")
         else:
-            self.btn_undo_point.setText(" ↩️ Deshacer último clic (Ctrl+Z / Backspace)")
+            self.btn_undo_point.setText(" Deshacer clic")
 
     def undo_last_point_clicked(self):
         curr_tool = self.canvas.mapTool()
         if hasattr(curr_tool, "undo_last_point"):
             curr_tool.undo_last_point()
 
-    def _uncheck_all_tools(self):
-        self.btn_linear_poly.setChecked(False)
-        self.btn_stream.setChecked(False)
-        self.btn_segment.setChecked(False)
-        self.btn_eraser.setChecked(False)
-        self.btn_select_map.setChecked(False)
-        self.btn_select_table_map.setChecked(False)
-
     def activate_linear_poly(self):
-        layer = self.get_active_layer()
-        if not layer:
-            QMessageBox.warning(self, "Atención", "Seleccione o cree una capa de etiquetas antes de dibujar.")
-            self.btn_linear_poly.setChecked(False)
-            return
-
-        self._uncheck_all_tools()
-        self.btn_linear_poly.setChecked(True)
-        if self.linear_poly_tool:
-            self.canvas.setMapTool(self.linear_poly_tool)
+        self.activate_tool("polygon")
 
     def activate_stream_brush(self):
-        layer = self.get_active_layer()
-        if not layer:
-            QMessageBox.warning(self, "Atención", "Seleccione o cree una capa de etiquetas antes de dibujar.")
-            self.btn_stream.setChecked(False)
-            return
-
-        self._uncheck_all_tools()
-        self.btn_stream.setChecked(True)
-        if self.stream_tool:
-            self.canvas.setMapTool(self.stream_tool)
+        self.activate_tool("stream")
 
     def activate_segment_brush(self):
-        layer = self.get_active_layer()
-        if not layer:
-            QMessageBox.warning(self, "Atención", "Seleccione o cree una capa de etiquetas antes de dibujar.")
-            self.btn_segment.setChecked(False)
-            return
-
-        self._uncheck_all_tools()
-        self.btn_segment.setChecked(True)
-        if self.segment_tool:
-            self.canvas.setMapTool(self.segment_tool)
+        self.activate_tool("segment")
 
     def activate_eraser(self):
-        layer = self.get_active_layer()
-        if not layer:
-            QMessageBox.warning(self, "Atención", "Seleccione una capa de etiquetas antes de usar el borrador.")
-            self.btn_eraser.setChecked(False)
-            return
-
-        self._uncheck_all_tools()
-        self.btn_eraser.setChecked(True)
-        if self.eraser_tool:
-            self.canvas.setMapTool(self.eraser_tool)
+        self.activate_tool("eraser")
 
     def activate_select_tool(self):
-        layer = self.get_active_layer()
-        if not layer:
-            QMessageBox.warning(self, "Atención", "Seleccione una capa de etiquetas antes de seleccionar en el mapa.")
-            self.btn_select_map.setChecked(False)
-            self.btn_select_table_map.setChecked(False)
-            return
-
-        self._uncheck_all_tools()
-        self.btn_select_map.setChecked(True)
-        self.btn_select_table_map.setChecked(True)
-        if self.select_tool:
-            self.canvas.setMapTool(self.select_tool)
+        self.activate_tool("select")
 
     def activate_pan(self):
-        self._uncheck_all_tools()
-        self.iface.actionPan().trigger()
+        self.activate_tool("pan")
 
     def is_fill_holes_enabled(self):
         return self.chk_fill_holes.isChecked()
@@ -856,21 +905,12 @@ class BambuLabelDockWidget(QDockWidget):
     def on_spin_radius_changed(self, val):
         pass
 
-    def set_preset_radius(self, r):
-        self.spin_radius.setValue(r)
-
     def get_smooth_level(self):
         return self.spin_smooth.value()
 
     def on_spin_smooth_changed(self, val):
-        labels = {
-            0: "Sin filtro (Lineal estricto)",
-            1: "Leve (Bordes limpios)",
-            2: "Medio (Suave)",
-            3: "Alto (Curvas orgánicas)",
-            4: "Ultrasuave"
-        }
-        self.lbl_smooth_desc.setText(labels.get(val, "Leve"))
+        labels = {0: "estricto", 1: "leve", 2: "medio", 3: "alto", 4: "ultra"}
+        self.lbl_smooth_desc.setText(f"Suavizado ({labels.get(val, 'leve')}):")
 
     def is_merge_enabled(self):
         return self.chk_merge.isChecked()
@@ -952,6 +992,9 @@ class BambuLabelDockWidget(QDockWidget):
             if layer.id() not in self._connected_layers:
                 layer.editingStopped.connect(self.schedule_table_refresh)
                 layer.selectionChanged.connect(self.on_qgis_layer_selection_changed)
+                layer.layerModified.connect(self.update_save_state)
+                layer.editingStarted.connect(self.update_save_state)
+                layer.editingStopped.connect(self.update_save_state)
                 self._connected_layers[layer.id()] = layer
             # Solo al cambiar de capa, para no borrar lo escrito en los campos.
             if layer.id() != self._attr_layer_id:
@@ -963,7 +1006,8 @@ class BambuLabelDockWidget(QDockWidget):
         else:
             self._attr_layer_id = None
             self.update_features_table()
-            self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+            self.lbl_selected_info.setText("Etiqueta seleccionada: ninguna")
+        self.update_save_state()
 
     def rebuild_dynamic_attribute_inputs(self, layer):
         for i in reversed(range(self.grid_dynamic.count())):
@@ -993,7 +1037,7 @@ class BambuLabelDockWidget(QDockWidget):
         layer = self.get_active_layer()
         if not layer:
             return
-        if state == Qt.Checked:
+        if state:
             if not layer.isEditable():
                 layer.startEditing()
         else:
@@ -1263,15 +1307,40 @@ class BambuLabelDockWidget(QDockWidget):
             layer.undoStack().redo()
             self.update_features_table()
 
+    def update_save_state(self, *args):
+        """Resalta el botón Guardar mientras haya cambios sin escribir en el archivo."""
+        layer = self.get_active_layer()
+        pending = bool(layer and layer.isEditable() and layer.isModified())
+        for button in (self.btn_save, self.btn_save_table):
+            button.setText("💾 Guardar *" if pending else "💾 Guardar")
+            button.setStyleSheet(SAVE_STYLE_PENDING if pending else SAVE_STYLE_IDLE)
+
     def save_edits(self):
         layer = self.get_active_layer()
-        if layer and layer.isEditable():
-            if layer.commitChanges():
-                layer.startEditing()
-                self.chk_editing.setChecked(True)
-                QMessageBox.information(self, "Guardado", "Cambios guardados exitosamente en el archivo.")
-            else:
-                QMessageBox.critical(self, "Error", f"No se pudieron guardar los cambios:\n{layer.commitErrors()}")
+        if not layer:
+            return
+        bar = self.iface.messageBar()
+        if not layer.isEditable():
+            bar.pushInfo("BambuLabel", "No hay cambios pendientes: la capa no está en edición.")
+            return
+        if not layer.isModified():
+            bar.pushInfo("BambuLabel", "No hay cambios pendientes por guardar.")
+            return
+
+        if layer.commitChanges():
+            layer.startEditing()
+            self.chk_editing.blockSignals(True)
+            self.chk_editing.setChecked(True)
+            self.chk_editing.blockSignals(False)
+            self.update_save_state()
+            # Se lee de nuevo el conteo desde el archivo para confirmar el guardado.
+            name = os.path.basename(layer.source().split("|")[0])
+            bar.pushSuccess(
+                "BambuLabel",
+                f"Guardado en disco: {layer.featureCount()} etiquetas en {name}.",
+            )
+        else:
+            QMessageBox.critical(self, "Error", f"No se pudieron guardar los cambios:\n{layer.commitErrors()}")
 
     def open_full_attribute_table(self):
         layer = self.get_active_layer()
@@ -1316,6 +1385,8 @@ class BambuLabelDockWidget(QDockWidget):
         if not display_fields:
             display_fields = ["ID", "Superficie"]
 
+        self._display_fields = display_fields
+        self.table_features.blockSignals(True)
         self.table_features.setColumnCount(len(display_fields))
         self.table_features.setHorizontalHeaderLabels(display_fields)
         self.table_features.setRowCount(len(features))
@@ -1338,31 +1409,90 @@ class BambuLabelDockWidget(QDockWidget):
                 val_str = ""
                 if f_idx != -1:
                     val = feat.attributes()[f_idx]
-                    if isinstance(val, float):
+                    if val is None or val == NULL:
+                        val_str = ""
+                    elif isinstance(val, float):
                         val_str = f"{val:.2f}"
                     else:
-                        val_str = str(val if val is not None else "")
+                        val_str = str(val)
                 elif col_name in ("Área", "Superficie"):
                     val_str = f"{area_m2:.1f}"
 
                 item = QTableWidgetItem(val_str)
                 if col_idx == 0:
                     item.setData(Qt.UserRole, feat.id())
+                if f_idx == -1 or col_name.lower() in AREA_FIELDS:
+                    # La superficie se calcula sola a partir de la geometría.
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.table_features.setItem(row, col_idx, item)
 
         self.table_features.setUpdatesEnabled(True)
+        self.table_features.blockSignals(False)
         total_ha = total_area_m2 / 10000.0
         self.lbl_summary.setText(f"Total polígonos: {len(features)} | Superficie: {total_ha:.3f} ha ({total_area_m2:.1f} m²)")
+
+    def _parse_field_value(self, field, text):
+        """Convierte el texto de una celda al tipo del campo; ValueError si no encaja."""
+        text = text.strip()
+        ftype = field.type()
+        if ftype in (QVariant.Int, QVariant.UInt, QVariant.LongLong, QVariant.ULongLong):
+            return int(text) if text else None
+        if ftype == QVariant.Double:
+            return float(text.replace(",", ".")) if text else None
+        return text
+
+    def on_table_item_changed(self, item):
+        """Escribe en la capa lo que se edita en la tabla del panel."""
+        layer = self.get_active_layer()
+        if not layer or item.column() >= len(self._display_fields):
+            return
+
+        id_item = self.table_features.item(item.row(), 0)
+        fid = id_item.data(Qt.UserRole) if id_item else None
+        idx = layer.fields().indexOf(self._display_fields[item.column()])
+        if fid is None or idx == -1:
+            return
+
+        try:
+            value = self._parse_field_value(layer.fields()[idx], item.text())
+        except ValueError:
+            self.show_message(f"Valor no válido para «{layer.fields()[idx].name()}». Se restauró el anterior.")
+            self.update_features_table()
+            return
+
+        if not layer.isEditable():
+            if not layer.startEditing():
+                self.show_message("La capa no permite edición.")
+                self.update_features_table()
+                return
+            self.chk_editing.blockSignals(True)
+            self.chk_editing.setChecked(True)
+            self.chk_editing.blockSignals(False)
+
+        layer.beginEditCommand("Editar atributo")
+        changed = layer.changeAttributeValue(fid, idx, value)
+        layer.endEditCommand()
+        if not changed:
+            self.show_message("No se pudo modificar el atributo.")
+            self.update_features_table()
+            return
+
+        # Muestra el valor tal como quedó guardado en la capa.
+        self.table_features.blockSignals(True)
+        item.setText("" if value is None else str(value))
+        self.table_features.blockSignals(False)
+        self.update_selected_feature_info(layer, fid)
+        self.update_save_state()
 
     def update_selected_feature_info(self, layer, fid):
         """Muestra en el recuadro inferior todos los datos de la etiqueta seleccionada."""
         if not layer or fid is None:
-            self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+            self.lbl_selected_info.setText("Etiqueta seleccionada: ninguna")
             return
 
         feat = layer.getFeature(fid)
         if not feat or not feat.isValid():
-            self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+            self.lbl_selected_info.setText("Etiqueta seleccionada: ninguna")
             return
 
         parts = []
@@ -1413,7 +1543,7 @@ class BambuLabelDockWidget(QDockWidget):
                 self.table_features.blockSignals(True)
                 self.table_features.clearSelection()
                 self.table_features.blockSignals(False)
-                self.lbl_selected_info.setText("Etiqueta seleccionada: Ninguna (haz clic en el mapa o en una fila)")
+                self.lbl_selected_info.setText("Etiqueta seleccionada: ninguna")
                 return
 
             layer = self.get_active_layer()
@@ -1460,7 +1590,10 @@ class BambuLabelDockWidget(QDockWidget):
             self._syncing_selection = False
 
     def on_table_cell_double_clicked(self, row, col):
-        self.zoom_to_selected()
+        # En celdas no editables (superficie) el doble clic acerca el mapa.
+        item = self.table_features.item(row, col)
+        if item and not (item.flags() & Qt.ItemIsEditable):
+            self.zoom_to_selected()
 
     def zoom_to_selected(self):
         layer = self.get_active_layer()

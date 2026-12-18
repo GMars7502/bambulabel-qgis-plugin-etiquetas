@@ -214,6 +214,15 @@ def create_icon_pixmap(name, size=32):
         ])
         p.drawPolygon(arrow)
 
+    elif name == "pan":
+        # Mano para navegar el mapa
+        p.setPen(QPen(QColor(55, 71, 79), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QBrush(QColor(255, 224, 178)))
+        p.drawRoundedRect(8, 14, 16, 13, 4, 4)
+        for x, top in ((9, 6), (13, 4), (17, 4), (21, 6)):
+            p.drawRoundedRect(x, top, 3, 12, 1.5, 1.5)
+        p.drawRoundedRect(4, 14, 5, 3, 1.5, 1.5)
+
     p.end()
     return pm
 

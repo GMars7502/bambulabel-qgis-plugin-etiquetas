@@ -26,6 +26,7 @@ class BambuLabelPlugin:
         self.dock = None
         self.toolbar = None
         self.actions = []
+        self.tool_actions = {}
         self.linear_poly_tool = None
         self.stream_tool = None
         self.segment_tool = None
@@ -69,10 +70,10 @@ class BambuLabelPlugin:
         # Acción: Polígono Lineal Directo (Estilo QGIS)
         act_linear = QAction(get_icon("polygon"), "Polígono Lineal (Estilo QGIS)", self.iface.mainWindow())
         act_linear.setCheckable(True)
-        act_linear.setChecked(True)
         act_linear.triggered.connect(self.dock.activate_linear_poly)
         self.toolbar.addAction(act_linear)
         self.actions.append(act_linear)
+        self.tool_actions["polygon"] = act_linear
 
         # Acción: Pincel por Flujo
         act_stream = QAction(get_icon("brush"), "Pincel por Flujo (Arrastre continuo)", self.iface.mainWindow())
@@ -80,6 +81,7 @@ class BambuLabelPlugin:
         act_stream.triggered.connect(self.dock.activate_stream_brush)
         self.toolbar.addAction(act_stream)
         self.actions.append(act_stream)
+        self.tool_actions["stream"] = act_stream
 
         # Acción: Pincel por Tramos Gruesos
         act_segment = QAction(get_icon("brush_segment"), "Tramos Gruesos (Punto a punto)", self.iface.mainWindow())
@@ -87,6 +89,7 @@ class BambuLabelPlugin:
         act_segment.triggered.connect(self.dock.activate_segment_brush)
         self.toolbar.addAction(act_segment)
         self.actions.append(act_segment)
+        self.tool_actions["segment"] = act_segment
 
         # Acción: Borrador
         act_eraser = QAction(get_icon("eraser"), "Borrador de Etiquetas", self.iface.mainWindow())
@@ -94,6 +97,7 @@ class BambuLabelPlugin:
         act_eraser.triggered.connect(self.dock.activate_eraser)
         self.toolbar.addAction(act_eraser)
         self.actions.append(act_eraser)
+        self.tool_actions["eraser"] = act_eraser
 
         # Acción: Seleccionar etiqueta en el mapa
         act_select = QAction(get_icon("select"), "Seleccionar etiqueta en el mapa", self.iface.mainWindow())
@@ -101,6 +105,7 @@ class BambuLabelPlugin:
         act_select.triggered.connect(self.dock.activate_select_tool)
         self.toolbar.addAction(act_select)
         self.actions.append(act_select)
+        self.tool_actions["select"] = act_select
 
         self.toolbar.addSeparator()
 
@@ -130,6 +135,14 @@ class BambuLabelPlugin:
         self.toolbar.addAction(act_table)
         self.actions.append(act_table)
 
+        self.dock.tool_changed.connect(self.on_tool_changed)
+        self.on_tool_changed("")
+
+    def on_tool_changed(self, key):
+        """Marca en la barra la herramienta que está activa en el mapa."""
+        for tool_key, action in self.tool_actions.items():
+            action.setChecked(tool_key == key)
+
     def toggle_dock(self, checked):
         if self.dock:
             self.dock.setVisible(checked)
@@ -151,6 +164,7 @@ class BambuLabelPlugin:
             self.iface.removePluginMenu("&BambuLabel", action)
             action.deleteLater()
         self.actions = []
+        self.tool_actions = {}
 
         if self.toolbar:
             self.iface.mainWindow().removeToolBar(self.toolbar)

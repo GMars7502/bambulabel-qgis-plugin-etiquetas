@@ -4,6 +4,16 @@
 
 ---
 
+## Cambios de la versión 1.4.0
+
+* **Lista de herramientas:** un solo desplegable agrupado en *Dibujo* (polígono lineal, pincel flujo, tramos gruesos, borrador), *Selección* y *Navegar*. Se mantiene sincronizado con la barra de herramientas y con el mapa.
+* **Configuración avanzada** (plegada): suavizado, grosor/radio, rellenar centro, fusionar y ventana de atributos. El nivel de suavizado se lee junto al nombre («Suavizado (leve):») y se quitaron los botones de radio.
+* **Panel adaptable:** el contenido se ajusta al ancho y no se deforma al estrechar el panel.
+* **Panel plegado:** muestra solo las herramientas de dibujo.
+* **Tabla editable:** doble clic en una celda para cambiar un dato (la superficie se calcula sola). Los cambios se escriben en la capa y se guardan en el archivo con el botón **Guardar**, que se resalta mientras haya cambios pendientes.
+
+---
+
 ## Cambios de la versión 1.3.0
 
 * El borrador y la fusión ya no cambian el campo `Imagen`.
